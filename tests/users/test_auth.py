@@ -55,6 +55,11 @@ def app(oidc_provider, backend_config):
     def personal_hello(user: User):
         return "hello {u}".format(u=user.user_id)
 
+    @app.route("/optional/hello")
+    @auth.optional_bearer_auth
+    def optional_hello(user: User):
+        return jsonify({"user_id": user.user_id if user else None})
+
     @app.route("/inspect")
     @auth.requires_bearer_auth
     def inspect(user: User):
@@ -70,6 +75,26 @@ def app(oidc_provider, backend_config):
 def test_public(app):
     with app.test_client() as client:
         assert client.get("/public/hello").data == b"hello everybody"
+
+
+@pytest.mark.parametrize(
+    ["headers", "status", "expected"],
+    [
+        ({}, 200, {"user_id": None}),
+        (
+            {"Authorization": "Bearer " + "basic//" + HttpAuthHandler.build_basic_access_token("Alice")},
+            200,
+            {"user_id": "Alice"},
+        ),
+        ({"Authorization": "Bearer " + "invalid"}, 403, {"code": "TokenInvalid"}),
+        ({"Authorization": ""}, 403, {"code": "AuthenticationSchemeInvalid"}),
+    ],
+)
+def test_optional_bearer_auth(app, headers, status, expected):
+    with app.test_client() as client:
+        response = client.get("/optional/hello", headers=headers)
+        assert response.status_code == status
+        assert response.json == DictSubSet(expected)
 
 
 def assert_authentication_required_failure(response: Response):
@@ -444,11 +469,34 @@ def app_with_user_access_validation(oidc_provider) -> Flask:
     def personal_hello(user: User):
         return "hello {u}".format(u=user.user_id)
 
+    @app.route("/optional/hello")
+    @auth.optional_bearer_auth
+    def optional_hello(user: User):
+        return jsonify({"user_id": user.user_id if user else None})
+
     @app.errorhandler(OpenEOApiException)
     def handle_openeoapi_exception(error: OpenEOApiException):
         return jsonify(error.to_dict()), error.status_code
 
     return app
+
+
+@pytest.mark.parametrize(
+    ["user_id", "status", "expected"],
+    [
+        (None, 200, {"user_id": None}),
+        ("John", 200, {"user_id": "John (verified)"}),
+        ("fluffYbeAr93", 403, {"code": "PermissionsInsufficient"}),
+    ],
+)
+def test_optional_bearer_auth_user_access_validation(app_with_user_access_validation, user_id, status, expected):
+    headers = (
+        {"Authorization": "Bearer " + "basic//" + HttpAuthHandler.build_basic_access_token(user_id)} if user_id else {}
+    )
+    with app_with_user_access_validation.test_client() as client:
+        response = client.get("/optional/hello", headers=headers)
+        assert response.status_code == status
+        assert response.json == DictSubSet(expected)
 
 
 @pytest.mark.parametrize(["user_id", "success", "message"], [
