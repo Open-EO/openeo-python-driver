@@ -1,6 +1,7 @@
 import pytest
 
-from openeo_driver.testing import ApiTester
+from openeo_driver.testing import TEST_USER_AUTH_HEADER, ApiTester
+from openeo_driver.users.auth import HttpAuthHandler
 from .data import TEST_DATA_ROOT
 
 
@@ -32,6 +33,119 @@ def test_basic_fail(api100, pg, expected_code, expected_message):
     res = api100.validation(pg)
     errors = res.json["errors"]
     assert errors == [{"code": expected_code, "message": expected_message}]
+
+
+class TestUserDefinedProcessValidation:
+    UDP_DEFINITION = {
+        "id": "my_add",
+        "description": "Add two to a number.",
+        "parameters": [{"name": "x", "description": "Input number.", "schema": {"type": "number"}}],
+        "returns": {"description": "Sum.", "schema": {"type": "number"}},
+        "process_graph": {
+            "add": {
+                "process_id": "add",
+                "arguments": {"x": {"from_parameter": "x"}, "y": 2},
+                "result": True,
+            }
+        },
+    }
+
+    @pytest.mark.parametrize(
+        ["namespace", "headers", "inner_process", "expected_errors"],
+        [
+            pytest.param("user", TEST_USER_AUTH_HEADER, "add", [], id="user-namespace"),
+            pytest.param(None, TEST_USER_AUTH_HEADER, "add", [], id="null-namespace"),
+            pytest.param(
+                "user",
+                {"Authorization": "Bearer " + "basic//" + HttpAuthHandler.build_basic_access_token("Other")},
+                "add",
+                [
+                    {
+                        "code": "ProcessUnsupported",
+                        "message": "Process with identifier 'my_add' is not available in namespace 'user'.",
+                    }
+                ],
+                id="different-user",
+            ),
+            pytest.param(
+                "backend",
+                TEST_USER_AUTH_HEADER,
+                "add",
+                [
+                    {
+                        "code": "ProcessUnsupported",
+                        "message": "Process with identifier 'my_add' is not available in namespace 'backend'.",
+                    }
+                ],
+                id="backend-namespace",
+            ),
+            pytest.param(
+                "user",
+                {},
+                "add",
+                [
+                    {
+                        "code": "ProcessUnsupported",
+                        "message": "Process with identifier 'my_add' is not available in namespace 'user'.",
+                    }
+                ],
+                id="anonymous",
+            ),
+            pytest.param(
+                "user",
+                TEST_USER_AUTH_HEADER,
+                "unknown",
+                [
+                    {
+                        "code": "ProcessUnsupported",
+                        "message": "Process with identifier 'unknown' is not available in namespace 'None'.",
+                    }
+                ],
+                id="unsupported-inner-process",
+            ),
+        ],
+    )
+    def test_validate_user_defined_process(self, api100, namespace, headers, inner_process, expected_errors):
+        definition = {
+            **self.UDP_DEFINITION,
+            "process_graph": {
+                "add": {
+                    **self.UDP_DEFINITION["process_graph"]["add"],
+                    "process_id": inner_process,
+                }
+            },
+        }
+        api100.put("/process_graphs/my_add", json=definition, headers=TEST_USER_AUTH_HEADER).assert_status_code(200)
+        process = {
+            "process_graph": {
+                "udp": {"process_id": "my_add", "namespace": namespace, "arguments": {"x": 3}, "result": True}
+            }
+        }
+        response = api100.post("/validation", json=process, headers=headers).assert_status_code(200)
+        assert response.json == {"errors": expected_errors}
+
+
+@pytest.mark.parametrize(
+    ["headers", "expected_status", "expected_code"],
+    [
+        pytest.param({}, 200, None, id="anonymous"),
+        pytest.param(TEST_USER_AUTH_HEADER, 200, None, id="authenticated"),
+        pytest.param({"Authorization": "Bearer " + "invalid"}, 403, "TokenInvalid", id="invalid-token"),
+        pytest.param(
+            {"Authorization": "Bearer " + "basic//" + HttpAuthHandler.build_basic_access_token("Mark")},
+            403,
+            "PermissionsInsufficient",
+            id="dummy-backend-rejects-mark",
+        ),
+    ],
+)
+def test_validation_authentication(api100, headers, expected_status, expected_code):
+    pg = {"add": {"process_id": "add", "arguments": {"x": 3, "y": 5}, "result": True}}
+    response = api100.post("/validation", json={"process_graph": pg}, headers=headers)
+    if expected_code:
+        response.assert_error(expected_status, expected_code)
+    else:
+        assert response.assert_status_code(expected_status).json == {"errors": []}
 
 
 def test_load_collection_basic(api100, backend_implementation):
