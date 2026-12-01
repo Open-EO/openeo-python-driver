@@ -2858,7 +2858,7 @@ def test_resample_cube_spatial_from_resampled_target(dry_run_env, dry_run_tracer
     """
     target = DataCube.load_collection("SENTINEL1_GRD", connection=None)
     target = target.resample_spatial(resolution=(3, 5), projection=32631)
-    assert target.metadata.spatial_dimensions == [
+    assert list(target.metadata.spatial_dimensions) == [
         SpatialDimension(name="x", extent=[None, None], crs=32631, step=3),
         SpatialDimension(name="y", extent=[None, None], crs=32631, step=5),
     ]
@@ -2866,7 +2866,7 @@ def test_resample_cube_spatial_from_resampled_target(dry_run_env, dry_run_tracer
     cube = DataCube.load_collection("S2_FOOBAR", connection=None)
     assert cube.metadata is None
     cube = cube.resample_cube_spatial(target=target)
-    assert cube.metadata.spatial_dimensions == [
+    assert list(cube.metadata.spatial_dimensions) == [
         SpatialDimension(name="x", extent=[None, None], crs=32631, step=3),
         SpatialDimension(name="y", extent=[None, None], crs=32631, step=5),
     ]
