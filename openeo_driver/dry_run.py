@@ -72,6 +72,7 @@ from openeo_driver.errors import FeatureUnsupportedException, OpenEOApiException
 from openeo_driver.util.geometry import (
     BoundingBox,
     GeometryBufferer,
+    is_auto_utm_crs,
     geojson_to_geometry, reproject_geometry,
 )
 import openeo_driver.stac.datacube
@@ -446,7 +447,7 @@ class DryRunDataTracer:
 
     @staticmethod
     @lru_cache(maxsize=20)
-    def _stac_metadata(stac_ref):
+    def _stac_metadata(stac_ref) -> CubeMetadata:
         try:
             return openeo_driver.stac.datacube.stac_to_cube_metadata(stac_ref=stac_ref)
         except Exception as e:
@@ -473,6 +474,14 @@ class DryRunDataTracer:
         self.add_trace(trace)
 
         metadata = DryRunDataTracer._stac_metadata(stac_ref=url)
+
+        if arguments.get("bands") and not metadata.has_band_dimension():
+            _log.warning(
+                "No band dimension detected in dry-run `load_stac` metadata extraction, but bands were requested. Forcing 'bands' dimension in metadata."
+            )
+            band_dimension = BandDimension(name="bands", bands=[Band(name=b) for b in arguments["bands"]])
+            # TODO: possible to avoid usage of `_dimensions` internal?
+            metadata = CubeMetadata(dimensions=metadata._dimensions + [band_dimension])
 
         cube = DryRunDataCube(traces=[trace], data_tracer=self, metadata=metadata)
         if "temporal_extent" in arguments:
@@ -654,7 +663,29 @@ class DryRunDataCube(DriverDataCube):
     ) -> "DryRunDataCube":
         return self._process("filter_labels", arguments=dict(condition=condition, dimension=dimension, context=context))
 
+    @staticmethod
+    def _spatial_crs(cube: "DryRunDataCube") -> Optional[str]:
+        """Normalized CRS of the cube's spatial dimensions, or None if unknown."""
+        if cube.metadata is None:
+            return None
+        for dim in cube.metadata.spatial_dimensions:
+            if dim.crs is not None:
+                try:
+                    crs = BoundingBox.normalize_crs(dim.crs)
+                except Exception:
+                    return None
+                # Auto UTM is resolved later, so it can't be compared yet
+                return None if is_auto_utm_crs(crs) else crs
+        return None
+
     def mask(self, mask: "DryRunDataCube", replacement=None) -> "DryRunDataCube":
+        data_crs = self._spatial_crs(self)
+        mask_crs = self._spatial_crs(mask)
+        if data_crs is not None and mask_crs is not None and data_crs != mask_crs:
+            _log.warning(
+                f"Masking between cubes with different CRS: data cube has CRS {data_crs}, mask has CRS {mask_crs}."
+                " The mask will be resampled with nearest neighbour, which may give unexpected results."
+            )
         # TODO: if mask cube has no temporal or bbox extent: copy from self?
         # TODO: or add reference to the self trace to the mask trace and vice versa?
         mask_resampled = mask._process("resample_cube_spatial", arguments={"target": self, "method": "near"})

@@ -607,6 +607,34 @@ def test_mask_polygon_and_filter_bbox(dry_run_env, dry_run_tracer, bbox_first):
     }
 
 
+def _load_collection_in_crs(collection_id: str, epsg: int) -> DataCube:
+    cube = DataCube(PGNode("load_collection", id=collection_id), connection=None)
+    return cube.resample_spatial(resolution=10, projection=epsg)
+
+
+def test_mask_cubes_different_crs_warns(dry_run_env, dry_run_tracer, caplog):
+    """https://github.com/Open-EO/openeo-python-driver/issues/436"""
+    cube = _load_collection_in_crs("S2_FOOBAR", epsg=32631)
+    mask = _load_collection_in_crs("S2_FOOBAR", epsg=3035)
+    pg = cube.mask(mask=mask).flat_graph()
+
+    caplog.set_level(logging.WARNING)
+    evaluate(pg, env=dry_run_env, do_dry_run=False)
+
+    assert "Masking between cubes with different CRS: data cube has CRS EPSG:32631, mask has CRS EPSG:3035" in caplog.text
+
+
+def test_mask_cubes_same_crs_ok(dry_run_env, dry_run_tracer, caplog):
+    cube = _load_collection_in_crs("S2_FOOBAR", epsg=32631)
+    mask = _load_collection_in_crs("S2_FOOBAR", epsg=32631)
+    pg = cube.mask(mask=mask).flat_graph()
+
+    caplog.set_level(logging.WARNING)
+    evaluate(pg, env=dry_run_env, do_dry_run=False)
+
+    assert "different CRS" not in caplog.text
+
+
 def test_aggregate_spatial_only(dry_run_env, dry_run_tracer):
     polygon = {"type": "Polygon", "coordinates": [[(0, 0), (3, 5), (8, 2), (0, 0)]]}
     pg = {
@@ -1657,6 +1685,77 @@ def test_load_stac_spatial_extent_requires_a_polygon(
 
     with expectation:
         evaluate(pg, dry_run_env)
+
+
+@pytest.mark.parametrize(
+    ["load_stac_kwargs", "expected"],
+    [
+        ({"bands": ["B01", "B02"]}, "warning"),
+        ({}, "error"),
+        ({"bands": None}, "error"),
+    ],
+)
+def test_load_stac_no_bands_in_metadata_but_user_forced(
+    dry_run_tracer, backend_implementation, tmp_path, caplog, load_stac_kwargs, expected
+):
+    """
+    No bands in the STAC metadata, but user forced a band selection.
+    https://github.com/Open-EO/openeo-geopyspark-driver/issues/1907
+    """
+    stac_ref = tmp_path / "stac.json"
+    stac_metadata = StacDummyBuilder.collection(
+        cube_dimensions={
+            "x": {"type": "spatial", "axis": "x", "extent": [0, 10], "reference_system": 4326},
+            "y": {"type": "spatial", "axis": "y", "extent": [0, 20], "reference_system": 4326},
+            "t": {"type": "temporal", "extent": ["2020-01-01T00:00:00Z", "2020-02-01T00:00:00Z"]},
+        }
+    )
+    stac_ref.write_text(json.dumps(stac_metadata))
+
+    pg = {
+        "loadstac1": {
+            "process_id": "load_stac",
+            "arguments": {
+                "url": str(stac_ref),
+                **load_stac_kwargs,
+            },
+        },
+        "reducebands": {
+            "process_id": "reduce_dimension",
+            "arguments": {
+                "data": {"from_node": "loadstac1"},
+                "dimension": "bands",
+                "reducer": {
+                    "process_graph": {
+                        "mean": {
+                            "process_id": "mean",
+                            "arguments": {"data": {"from_parameter": "data"}},
+                            "result": True,
+                        }
+                    }
+                },
+            },
+            "result": True,
+        },
+    }
+
+    dry_run_env = EvalEnv(
+        {ENV_DRY_RUN_TRACER: dry_run_tracer, "backend_implementation": backend_implementation, "version": "2.0.0"}
+    )
+
+    if expected == "warning":
+        # `reduce_dimension` of "bands" works, but with warning
+        evaluate(pg, dry_run_env)
+        assert "Forcing 'bands' dimension in metadata" in caplog.text
+    elif expected == "error":
+        # Fails with error about missing bands dimension in metadata
+        with pytest.raises(
+            ProcessParameterInvalidException,
+            match=r"parameter.*dimension.*is invalid.*Must be one of.*'x', 'y', 't'.* but got 'bands'",
+        ):
+            evaluate(pg, dry_run_env)
+    else:
+        raise ValueError(f"Unexpected expected value: {expected}")
 
 
 @pytest.mark.parametrize(

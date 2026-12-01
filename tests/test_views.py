@@ -1919,6 +1919,7 @@ class TestBatchJobs:
                         "roles": ["data"],
                         "title": "output.nc",
                         "type": "application/x-netcdf",
+                        "raster:bands": [{"nodata": -1}],
                     },
                     "randomforest.model": {
                         "href": "http://oeo.net/openeo/1.0.0/jobs/07024ee9-7847-4b8a-b260-6c879a2b3cdc/results/assets/randomforest.model",
@@ -1996,6 +1997,7 @@ class TestBatchJobs:
                         "proj:epsg": 4326,
                         "proj:code": "EPSG:4326",
                         "proj:shape": [300, 600],
+                        "raster:bands": [{"nodata": -1}],
                     },
                     "randomforest.model": {
                         "href": "http://oeo.net/openeo/1.0.0/jobs/53c71345-09b4-46b4-b6b0-03fd6fe1f199/results/assets/randomforest.model",
@@ -2095,6 +2097,7 @@ class TestBatchJobs:
                         "roles": ["data"],
                         "title": "output.nc",
                         "type": "application/x-netcdf",
+                        "raster:bands": [{"nodata": -1}],
                     },
                     "randomforest.model": {
                         "href": "http://oeo.net/openeo/1.1.0/jobs/07024ee9-7847-4b8a-b260-6c879a2b3cdc/results/assets/randomforest.model",
@@ -2184,6 +2187,7 @@ class TestBatchJobs:
                         "proj:epsg": 4326,
                         "proj:code": "EPSG:4326",
                         "proj:shape": [300, 600],
+                        "raster:bands": [{"nodata": -1}],
                     },
                     "randomforest.model": {
                         "href": "http://oeo.net/openeo/1.1.0/jobs/53c71345-09b4-46b4-b6b0-03fd6fe1f199/results/assets/randomforest.model",
@@ -2367,6 +2371,7 @@ class TestBatchJobs:
                         "roles": ["data"],
                         "title": "output.nc",
                         "type": "application/x-netcdf",
+                        "raster:bands": [{"nodata": -1}],
                     },
                     "randomforest.model": {
                         "href": "http://oeo.net/openeo/1.0.0/jobs/07024ee9-7847-4b8a-b260-6c879a2b3cdc/results/assets/TXIuVGVzdA==/741cfd7379a9eda4bc1c8b0c5155bfe9/randomforest.model",
@@ -2515,6 +2520,7 @@ class TestBatchJobs:
                         "roles": ["data"],
                         "title": "output.nc",
                         "type": "application/x-netcdf",
+                        "raster:bands": [{"nodata": -1}],
                     },
                     "randomforest.model": {
                         "href": "http://oeo.net/openeo/1.1.0/jobs/07024ee9-7847-4b8a-b260-6c879a2b3cdc/results/assets/TXIuVGVzdA==/741cfd7379a9eda4bc1c8b0c5155bfe9/randomforest.model",
@@ -2665,6 +2671,7 @@ class TestBatchJobs:
                         "roles": ["data"],
                         "title": "output.nc",
                         "type": "application/x-netcdf",
+                        "raster:bands": [{"nodata": -1}],
                     },
                     "randomforest.model": {
                         "href": "http://oeo.net/openeo/1.0.0/jobs/07024ee9-7847-4b8a-b260-6c879a2b3cdc/results/assets/TXIuVGVzdA==/22b76413158c59acaccc74e74841a473/randomforest.model?expires=2234",
@@ -2864,6 +2871,7 @@ class TestBatchJobs:
                         "proj:epsg": 4326,
                         "proj:code": "EPSG:4326",
                         "proj:shape": [300, 600],
+                        "raster:bands": [{"nodata": -1}],
                     },
                     "randomforest.model": {
                         "href": "http://oeo.net/openeo/1.1.0/jobs/53c71345-09b4-46b4-b6b0-03fd6fe1f199/results/assets/TXIuVGVzdA==/18fd2346c52945c0caba7b13246f5a63/randomforest.model?expires=2234",
@@ -4325,6 +4333,30 @@ class TestBatchJobs:
                     "logs": [{"id": "2", "level": "error", "message": "oh no"}],
                     "links": [],
                 }
+
+    @pytest.mark.parametrize(
+        ["params", "expected_ids"],
+        [
+            ({}, ["1", "2"]),
+            ({"audience": "user"}, ["1"]),
+            ({"audience": "developer"}, ["2"]),
+            ({"audience": "all"}, ["1", "2"]),
+        ],
+    )
+    def test_get_batch_job_logs_audience(self, api, params, expected_ids):
+        log_db = {
+            "07024ee9-7847-4b8a-b260-6c879a2b3cdc": [
+                {"id": "1", "level": "info", "message": "for users", "audience": "user"},
+                {"id": "2", "level": "info", "message": "for devs", "audience": "developer"},
+            ]
+        }
+        with self._fresh_job_registry():
+            with mock.patch.dict(dummy_backend.DummyBatchJobs._custom_job_logs, log_db):
+                resp = api.get(
+                    "/jobs/07024ee9-7847-4b8a-b260-6c879a2b3cdc/logs", headers=self.AUTH_HEADER, params=params
+                )
+                logs = resp.assert_status_code(200).json["logs"]
+                assert [log["id"] for log in logs] == expected_ids
 
     def test_get_batch_job_logs_failure(self, api):
         with self._fresh_job_registry():
