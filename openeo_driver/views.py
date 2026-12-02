@@ -29,7 +29,6 @@ from flask import (
 )
 from openeo.util import Rfc3339, TimingLogger, deep_get, dict_no_none
 from openeo.utils.version import ComparableVersion
-import werkzeug.http
 from werkzeug.exceptions import HTTPException, NotFound
 from werkzeug.middleware.proxy_fix import ProxyFix
 
@@ -1086,10 +1085,6 @@ def register_views_batch_jobs(
             return _stream_from_s3(
                 result["href"], filename=filename, mimetype=result.get("type"), bytes_range=request.headers.get("Range")
             )
-        elif azure_blob := _configured_azure_blob(result.get("href", "")):
-            return _stream_from_azure_blob(
-                *azure_blob, filename=filename, mimetype=result.get("type"), bytes_range=request.headers.get("Range")
-            )
         elif "output_dir" in result:
             out_dir_url = result["output_dir"]
             if out_dir_url.startswith("s3://"):
@@ -1144,69 +1139,6 @@ def register_views_batch_jobs(
                 ) from e
 
             raise
-
-    def _configured_azure_blob(href: str) -> Optional[Tuple[str, str, str]]:
-        """
-        (account URL, container, blob name) of an asset href in one of the configured
-        `azure_blob_result_containers`, None otherwise.
-        The account and container come from the config, only the blob name from the href.
-        """
-        for container_url in get_backend_config().azure_blob_result_containers:
-            parsed = urlparse(container_url)
-            prefix = f"https://{parsed.hostname}/{parsed.path.strip('/')}/"
-            blob_name = href[len(prefix) :] if href.startswith(prefix) else ""
-            # No ".." segments: those could resolve to another container.
-            if blob_name and ".." not in blob_name.split("/"):
-                return f"https://{parsed.hostname}", parsed.path.strip("/"), blob_name
-        return None
-
-    def _stream_from_azure_blob(
-        account_url: str,
-        container: str,
-        blob_name: str,
-        *,
-        filename,
-        mimetype: Optional[str],
-        bytes_range: Optional[str],
-    ):
-        # Local imports as Azure requirements are optional
-        from azure.core.exceptions import ResourceNotFoundError
-        from azure.identity import DefaultAzureCredential
-        from azure.storage.blob import BlobClient
-
-        # Credentials from the environment, e.g. AKS workload identity or a managed identity.
-        blob_client = BlobClient(
-            account_url=account_url, container_name=container, blob_name=blob_name, credential=DefaultAzureCredential()
-        )
-        try:
-            size = blob_client.get_blob_properties().size
-        except ResourceNotFoundError as e:
-            blob_client.close()
-            _log.exception(f"Not found: {account_url}/{container}/{blob_name}")
-            raise NotFoundException(message=f"Not found: {filename}") from e
-
-        offset, length, content_range = 0, size, None
-        if bytes_range:
-            parsed_range = werkzeug.http.parse_range_header(bytes_range)
-            bounds = parsed_range.range_for_length(size) if parsed_range else None
-            if bounds is None:
-                blob_client.close()
-                raise OpenEOApiException(
-                    code="RangeNotSatisfiable", status_code=416, message=f"Invalid Range {bytes_range}"
-                )
-            offset, length = bounds[0], bounds[1] - bounds[0]
-            content_range = parsed_range.to_content_range_header(size)
-
-        def chunks():
-            with blob_client:
-                yield from blob_client.download_blob(offset=offset, length=length).chunks()
-
-        resp = flask.Response(response=chunks(), status=206 if content_range else 200, mimetype=mimetype)
-        resp.headers["Accept-Ranges"] = "bytes"
-        resp.headers["Content-Length"] = length
-        if content_range:
-            resp.headers["Content-Range"] = content_range
-        return resp
 
     @blueprint.route("/jobs/<job_id>/results/items/<user_base64>/<secure_key>/<path:item_id>", methods=["GET"])
     def get_job_result_item_signed(job_id, user_base64, secure_key, item_id):
