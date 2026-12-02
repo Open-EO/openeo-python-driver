@@ -56,7 +56,7 @@ setup(
         "flask>=2.0.0",
         "werkzeug>=3.0.3",  # https://github.com/Open-EO/openeo-python-driver/issues/243
         "requests>=2.28.0",
-        "openeo>=0.50.0.a2.dev",
+        "openeo>=0.55.0",
         "gunicorn>=20.0.1",
         "numpy>=1.22.0",
         "shapely>=2.0.0",
