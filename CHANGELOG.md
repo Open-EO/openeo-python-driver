@@ -23,7 +23,7 @@ and start a new "In Progress" section above it.
 
 ## In progress: 0.142.0
 
-- Download batch job result assets stored in Azure Blob Storage (`https://<account>.blob.core.windows.net/...` hrefs), with range request support, using credentials from the environment (e.g. AKS workload identity). Requires the new `azure` extra. ([openeo-geopyspark-driver#1975](https://github.com/Open-EO/openeo-geopyspark-driver/pull/1975))
+- Download batch job result assets stored in Azure Blob Storage, from the containers listed in the new backend config `azure_blob_result_containers` (e.g. `["https://<account>.blob.core.windows.net/<container>"]`), with range request support, using credentials from the environment (e.g. AKS workload identity). Requires the new `azure` extra. ([openeo-geopyspark-driver#1975](https://github.com/Open-EO/openeo-geopyspark-driver/pull/1975))
 - Support non-standard `audience` query parameter on `GET /jobs/{job_id}/logs` (e.g. `all` to include developer-only logs), passed to `BatchJobs.get_log_entries` ([openeo-geotrellis-extensions#872](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/872))
 - Add `resample_cube_temporal` process (`DriverDataCube.resample_cube_temporal`, dry-run support, validation of `dimension`/`valid_within`)
 - Require at least Python 3.11 (drop support for Python 3.8, 3.9 and 3.10 [#370](https://github.com/Open-EO/openeo-python-driver/issues/370))

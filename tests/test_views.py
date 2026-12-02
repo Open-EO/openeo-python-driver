@@ -3893,10 +3893,10 @@ class TestBatchJobs:
     def azure_blob(self):
         """Blob with content b"tiffdata", served by a mocked Azure BlobClient."""
         data = b"tiffdata"
-        with mock.patch("azure.storage.blob.BlobClient.from_blob_url") as from_blob_url, mock.patch(
+        with mock.patch("azure.storage.blob.BlobClient") as BlobClient, mock.patch(
             "azure.identity.DefaultAzureCredential", return_value="credential"
         ):
-            blob_client = from_blob_url.return_value
+            blob_client = BlobClient.return_value
             blob_client.get_blob_properties.return_value.size = len(data)
 
             def download_blob(offset=0, length=None):
@@ -3907,21 +3907,34 @@ class TestBatchJobs:
                 return downloader
 
             blob_client.download_blob.side_effect = download_blob
-            yield from_blob_url
+            yield BlobClient
 
     AZURE_BLOB_URL = (
         "https://acc.blob.core.windows.net/cont/batch_jobs/07024ee9-7847-4b8a-b260-6c879a2b3cdc/output.tiff"
     )
+    AZURE_CONFIG = {
+        "azure_blob_result_containers": [
+            "https://other.blob.core.windows.net/x",
+            "https://acc.blob.core.windows.net/cont",
+        ]
+    }
 
-    def test_download_result_with_azure_blob_storage(self, api, azure_blob):
+    @pytest.mark.parametrize("backend_config_overrides", [AZURE_CONFIG])
+    def test_download_result_with_azure_blob_storage(self, api, azure_blob, backend_config_overrides):
         with self._job_with_asset(self.AZURE_BLOB_URL) as job_id:
             resp = api.get(f"/jobs/{job_id}/results/assets/output.tiff", headers=self.AUTH_HEADER)
         assert resp.assert_status_code(200).data == b"tiffdata"
         assert resp.headers["Content-Type"] == "image/tiff; application=geotiff"
         assert resp.headers["Content-Length"] == "8"
         assert resp.headers["Accept-Ranges"] == "bytes"
-        azure_blob.assert_called_once_with(self.AZURE_BLOB_URL, credential="credential")
+        azure_blob.assert_called_once_with(
+            account_url="https://acc.blob.core.windows.net",
+            container_name="cont",
+            blob_name="batch_jobs/07024ee9-7847-4b8a-b260-6c879a2b3cdc/output.tiff",
+            credential="credential",
+        )
 
+    @pytest.mark.parametrize("backend_config_overrides", [AZURE_CONFIG])
     @pytest.mark.parametrize(
         ["bytes_range", "expected_data", "expected_content_range"],
         [
@@ -3931,7 +3944,7 @@ class TestBatchJobs:
         ],
     )
     def test_download_result_with_azure_blob_storage_supports_range_request(
-        self, api, azure_blob, bytes_range, expected_data, expected_content_range
+        self, api, azure_blob, backend_config_overrides, bytes_range, expected_data, expected_content_range
     ):
         with self._job_with_asset(self.AZURE_BLOB_URL) as job_id:
             resp = api.get(
@@ -3941,14 +3954,18 @@ class TestBatchJobs:
         assert resp.headers["Content-Length"] == str(len(expected_data))
         assert resp.headers["Content-Range"] == expected_content_range
 
-    def test_download_result_with_azure_blob_storage_range_not_satisfiable(self, api, azure_blob):
+    @pytest.mark.parametrize("backend_config_overrides", [AZURE_CONFIG])
+    def test_download_result_with_azure_blob_storage_range_not_satisfiable(
+        self, api, azure_blob, backend_config_overrides
+    ):
         with self._job_with_asset(self.AZURE_BLOB_URL) as job_id:
             resp = api.get(
                 f"/jobs/{job_id}/results/assets/output.tiff", headers={**self.AUTH_HEADER, "Range": "bytes=8-10"}
             )
         resp.assert_error(416, "RangeNotSatisfiable")
 
-    def test_download_result_with_azure_blob_storage_not_found(self, api, azure_blob, caplog):
+    @pytest.mark.parametrize("backend_config_overrides", [AZURE_CONFIG])
+    def test_download_result_with_azure_blob_storage_not_found(self, api, azure_blob, backend_config_overrides, caplog):
         from azure.core.exceptions import ResourceNotFoundError
 
         azure_blob.return_value.get_blob_properties.side_effect = ResourceNotFoundError("nope")
@@ -3957,8 +3974,28 @@ class TestBatchJobs:
         resp.assert_error(404, "NotFound", message="Not found: output.tiff")
         assert ("openeo_driver.views", logging.ERROR, f"Not found: {self.AZURE_BLOB_URL}") in caplog.record_tuples
 
-    def test_download_result_with_other_https_href_is_unsupported(self, api, azure_blob):
-        with self._job_with_asset("https://example.test/output.tiff") as job_id:
+    @pytest.mark.parametrize("backend_config_overrides", [AZURE_CONFIG])
+    @pytest.mark.parametrize(
+        "href",
+        [
+            # Other container, other storage account, escaping the container, not Azure Blob Storage.
+            "https://acc.blob.core.windows.net/cont2/batch_jobs/output.tiff",
+            "https://evil.blob.core.windows.net/cont/batch_jobs/output.tiff",
+            "https://acc.blob.core.windows.net/cont/../other/output.tiff",
+            "https://acc.blob.core.windows.net/cont/",
+            "https://example.test/output.tiff",
+        ],
+    )
+    def test_download_result_with_unconfigured_azure_blob_is_unsupported(
+        self, api, azure_blob, backend_config_overrides, href
+    ):
+        with self._job_with_asset(href) as job_id:
+            resp = api.get(f"/jobs/{job_id}/results/assets/output.tiff", headers=self.AUTH_HEADER)
+        resp.assert_error(500, "Internal", message="Server error: Unsupported job result")
+        azure_blob.assert_not_called()
+
+    def test_download_result_with_azure_blob_storage_not_configured(self, api, azure_blob):
+        with self._job_with_asset(self.AZURE_BLOB_URL) as job_id:
             resp = api.get(f"/jobs/{job_id}/results/assets/output.tiff", headers=self.AUTH_HEADER)
         resp.assert_error(500, "Internal", message="Server error: Unsupported job result")
         azure_blob.assert_not_called()

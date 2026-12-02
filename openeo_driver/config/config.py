@@ -73,6 +73,14 @@ class OpenEoBackendConfig(_ConfigBase):
     asset_url: AssetUrl = attrs.Factory(AssetUrl)
 
     """
+    Azure Blob Storage containers, as URLs like "https://<account>.blob.core.windows.net/<container>",
+    from which `GET /jobs/{job_id}/results/assets/{filename}` may stream batch job result assets
+    (authenticated with credentials from the environment, e.g. AKS workload identity).
+    Assets with an href in other containers or storage accounts are not served.
+    """
+    azure_blob_result_containers: List[str] = attrs.Factory(list)
+
+    """
     Collection exclusion list: what collections to hide from the `GET /collections` listing.
     To be provided as one of
     - an object that implements the `Container[str]` interface
