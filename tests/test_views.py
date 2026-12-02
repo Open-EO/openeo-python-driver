@@ -25,6 +25,7 @@ from openeo.utils.version import ComparableVersion
 from openeo_driver.asset_urls import AssetUrl
 from openeo_driver.backend import (
     BatchJobMetadata,
+    BatchJobResultAssetStream,
     BatchJobResultMetadata,
     BatchJobs,
     OpenEoBackendImplementation,
@@ -3877,6 +3878,67 @@ class TestBatchJobs:
             logging.ERROR,
             f"Not found: s3://{s3_bucket_name}/{s3_key}",
         ) in caplog.record_tuples
+
+    @contextmanager
+    def _job_with_backend_streamed_asset(self, data: bytes, stream_supported: bool = True):
+        """Finished job with an asset that only the backend can stream (e.g. an Azure Blob Storage href)."""
+        job_id = "07024ee9-7847-4b8a-b260-6c879a2b3cdc"
+        asset = {
+            "href": f"https://acc.blob.core.windows.net/cont/batch_jobs/{job_id}/output.tiff",
+            "type": "image/tiff; application=geotiff",
+            "roles": ["data"],
+        }
+
+        def get_result_asset_stream(*, job_id, user_id, asset, bytes_range=None):
+            if not stream_supported:
+                return None
+            if bytes_range:
+                start, end = (int(x) for x in bytes_range.removeprefix("bytes=").split("-"))
+                if start >= len(data):
+                    raise OpenEOApiException(code="RangeNotSatisfiable", status_code=416, message="Invalid Range")
+                part = data[start : end + 1]
+                return BatchJobResultAssetStream(
+                    chunks=[part], content_length=len(part), content_range=f"bytes {start}-{end}/{len(data)}"
+                )
+            # Several chunks, to check that the response streams all of them.
+            return BatchJobResultAssetStream(chunks=[data[:3], data[3:]], content_length=len(data))
+
+        with self._fresh_job_registry(), mock.patch.dict(dummy_backend.DummyBatchJobs._job_result_registry):
+            dummy_backend.DummyBatchJobs._update_status(job_id=job_id, user_id=TEST_USER, status="finished")
+            dummy_backend.DummyBatchJobs.set_result_metadata(
+                job_id=job_id, user_id=TEST_USER, metadata=BatchJobResultMetadata(assets={"output.tiff": asset})
+            )
+            with mock.patch.object(
+                dummy_backend.DummyBatchJobs, "get_result_asset_stream", side_effect=get_result_asset_stream
+            ) as stream:
+                yield job_id, asset, stream
+
+    def test_download_result_streamed_by_backend(self, api):
+        with self._job_with_backend_streamed_asset(b"tiffdata") as (job_id, asset, stream):
+            resp = api.get(f"/jobs/{job_id}/results/assets/output.tiff", headers=self.AUTH_HEADER)
+        assert resp.assert_status_code(200).data == b"tiffdata"
+        assert resp.headers["Content-Type"] == "image/tiff; application=geotiff"
+        assert resp.headers["Content-Length"] == "8"
+        assert resp.headers["Accept-Ranges"] == "bytes"
+        stream.assert_called_once_with(job_id=job_id, user_id=TEST_USER, asset=asset, bytes_range=None)
+
+    def test_download_result_streamed_by_backend_supports_range_request(self, api):
+        with self._job_with_backend_streamed_asset(b"tiffdata") as (job_id, asset, stream):
+            ranged = api.get(
+                f"/jobs/{job_id}/results/assets/output.tiff", headers={**self.AUTH_HEADER, "Range": "bytes=0-3"}
+            )
+            out_of_range = api.get(
+                f"/jobs/{job_id}/results/assets/output.tiff", headers={**self.AUTH_HEADER, "Range": "bytes=8-10"}
+            )
+        assert ranged.assert_status_code(206).data == b"tiff"
+        assert ranged.headers["Content-Length"] == "4"
+        assert ranged.headers["Content-Range"] == "bytes 0-3/8"
+        out_of_range.assert_error(416, "RangeNotSatisfiable")
+
+    def test_download_result_not_supported_by_backend(self, api):
+        with self._job_with_backend_streamed_asset(b"tiffdata", stream_supported=False) as (job_id, asset, stream):
+            resp = api.get(f"/jobs/{job_id}/results/assets/output.tiff", headers=self.AUTH_HEADER)
+        resp.assert_error(500, "Internal", message="Server error: Unsupported job result")
 
     @mock.patch("time.time", mock.MagicMock(return_value=3456))
     @pytest.mark.parametrize("backend_config_overrides", [{"url_signer": UrlSigner(secret="123&@#", expiration=1000)}])

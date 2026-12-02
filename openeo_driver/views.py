@@ -1103,8 +1103,23 @@ def register_views_batch_jobs(
         elif "json_response" in result:
             return jsonify(result["json_response"])
         else:
-            _log.error(f"Unsupported job result: {result!r}")
-            raise InternalException("Unsupported job result")
+            # Let the backend stream assets it keeps elsewhere (e.g. Azure Blob Storage).
+            stream = backend_implementation.batch_jobs.get_result_asset_stream(
+                job_id=job_id, user_id=user_id, asset=result, bytes_range=request.headers.get("Range")
+            )
+            if stream is None:
+                _log.error(f"Unsupported job result: {result!r}")
+                raise InternalException("Unsupported job result")
+            resp = flask.Response(
+                response=stream.chunks,
+                status=206 if stream.content_range else 200,
+                mimetype=result.get("type"),
+            )
+            resp.headers["Accept-Ranges"] = "bytes"
+            resp.headers["Content-Length"] = stream.content_length
+            if stream.content_range:
+                resp.headers["Content-Range"] = stream.content_range
+            return resp
 
     def _stream_from_s3(s3_url, *, filename, mimetype: Optional[str], bytes_range: Optional[str]):
         # Local imports as S3 requirements are optional

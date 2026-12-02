@@ -488,6 +488,21 @@ class BatchJobMetadata(NamedTuple):
 
 
 @dataclasses.dataclass(frozen=True)
+class BatchJobResultAssetStream:
+    """
+    Content of a batch job result asset, streamed by the backend
+    (see `BatchJobs.get_result_asset_stream`).
+    """
+
+    # Chunks of the (requested range of the) asset content.
+    chunks: Iterable[bytes]
+    # Number of bytes in `chunks`.
+    content_length: int
+    # "Content-Range" header value (e.g. "bytes 0-3/8") when serving a range request, None otherwise.
+    content_range: Optional[str] = None
+
+
+@dataclasses.dataclass(frozen=True)
 class BatchJobResultMetadata:
     # Basic dataclass based wrapper for batch job result metadata (allows cleaner code navigation and discovery)
     # TODO: a flat top-level asset list is a deprecated concept, migrate to a proper 'collection -> items -> asset' hierachy
@@ -642,6 +657,21 @@ class BatchJobs(MicroService):
             links=[],
             providers=self._get_providers(job_id=job_id, user_id=user_id),
         )
+
+    def get_result_asset_stream(
+        self, *, job_id: str, user_id: str, asset: dict, bytes_range: Optional[str] = None
+    ) -> Optional[BatchJobResultAssetStream]:
+        """
+        Stream the content of a batch job result asset that the web layer can not serve itself
+        (e.g. an asset `href` pointing to object storage other than S3),
+        for the `GET /jobs/{job_id}/results/assets/{filename}` endpoint.
+
+        :param asset: the asset (as found through `get_result_metadata`) to stream.
+        :param bytes_range: value of the request's "Range" header (e.g. "bytes=0-1023"), if any.
+            Implementations should raise an `OpenEOApiException` with status 416 for unsatisfiable ranges.
+        :return: the streamed content, or None if this backend does not support streaming this asset.
+        """
+        return None
 
     def _get_providers(self, job_id: str, user_id: str):
         """Creates a standard value for the STAC providers object.
