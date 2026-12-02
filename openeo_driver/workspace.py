@@ -8,7 +8,7 @@ from typing import Optional, Union
 from urllib.parse import urlparse
 
 import pystac
-from pystac import Asset, Collection, Extent, Item, RelType, SpatialExtent, STACObject, TemporalExtent
+from pystac import Asset, Collection, Extent, Item, Link, RelType, SpatialExtent, STACObject, TemporalExtent
 from pystac.catalog import CatalogType, Catalog
 from pystac.layout import CustomLayoutStrategy, HrefLayoutStrategy
 
@@ -270,12 +270,26 @@ def _merge_temporal_extents(a: TemporalExtent, b: TemporalExtent) -> TemporalExt
 
 
 def _merge_derived_from_links(existing_collection: Collection, new_collection: Collection):
-    for new_link in new_collection.get_links(rel=RelType.DERIVED_FROM):
-        if not any(
-            existing_link.href == new_link.href
-            for existing_link in existing_collection.get_links(rel=RelType.DERIVED_FROM)
-        ):
+    new_links = new_collection.get_links(rel=RelType.DERIVED_FROM)
+    if not new_links:
+        return
+
+    def href(link: Link) -> str:
+        # Untransformed href: Link.href (transform_href=True) checks the target against the collection's entire
+        # link hierarchy, which is prohibitively slow for large collections. derived_from links are not
+        # hierarchical so this does not change the outcome.
+        result = link.get_href(transform_href=False)
+        if result is None:
+            raise ValueError(f"{link} does not have an HREF set.")
+        return result
+
+    existing_hrefs = {href(link) for link in existing_collection.get_links(rel=RelType.DERIVED_FROM)}
+
+    for new_link in new_links:
+        new_href = href(new_link)
+        if new_href not in existing_hrefs:
             existing_collection.add_link(new_link)
+            existing_hrefs.add(new_href)
 
 
 def _merge_item_assets(existing_collection: Collection, new_collection: Collection):

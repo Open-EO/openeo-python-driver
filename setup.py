@@ -17,6 +17,7 @@ version = __version__
 
 tests_require = [
     "pytest",
+    "pytest-timeout",
     "mock",
     "requests-mock",
     "pylint>=2.5.0",
