@@ -10,7 +10,7 @@ import pytest
 import shapely.geometry
 import dirty_equals
 from openeo.internal.graph_building import PGNode
-from openeo.metadata import SpatialDimension
+from openeo.metadata import SpatialDimension, SpatialDimensionsXY
 from openeo.rest.datacube import DataCube
 from openeo.testing.stac import StacDummyBuilder
 from openeo.utils.version import ComparableVersion
@@ -2858,18 +2858,18 @@ def test_resample_cube_spatial_from_resampled_target(dry_run_env, dry_run_tracer
     """
     target = DataCube.load_collection("SENTINEL1_GRD", connection=None)
     target = target.resample_spatial(resolution=(3, 5), projection=32631)
-    assert list(target.metadata.spatial_dimensions) == [
-        SpatialDimension(name="x", extent=[None, None], crs=32631, step=3),
-        SpatialDimension(name="y", extent=[None, None], crs=32631, step=5),
-    ]
+    assert target.metadata.spatial_dimensions == SpatialDimensionsXY(
+        x=SpatialDimension(name="x", extent=[None, None], crs=32631, step=3),
+        y=SpatialDimension(name="y", extent=[None, None], crs=32631, step=5),
+    )
 
     cube = DataCube.load_collection("S2_FOOBAR", connection=None)
     assert cube.metadata is None
     cube = cube.resample_cube_spatial(target=target)
-    assert list(cube.metadata.spatial_dimensions) == [
-        SpatialDimension(name="x", extent=[None, None], crs=32631, step=3),
-        SpatialDimension(name="y", extent=[None, None], crs=32631, step=5),
-    ]
+    assert cube.metadata.spatial_dimensions == SpatialDimensionsXY(
+        x=SpatialDimension(name="x", extent=[None, None], crs=32631, step=3),
+        y=SpatialDimension(name="y", extent=[None, None], crs=32631, step=5),
+    )
 
     pg = cube.flat_graph()
     _ = evaluate(pg, env=dry_run_env, do_dry_run=False)
