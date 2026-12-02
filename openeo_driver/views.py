@@ -29,6 +29,7 @@ from flask import (
 )
 from openeo.util import Rfc3339, TimingLogger, deep_get, dict_no_none
 from openeo.utils.version import ComparableVersion
+import werkzeug.http
 from werkzeug.exceptions import HTTPException, NotFound
 from werkzeug.middleware.proxy_fix import ProxyFix
 
@@ -1085,6 +1086,10 @@ def register_views_batch_jobs(
             return _stream_from_s3(
                 result["href"], filename=filename, mimetype=result.get("type"), bytes_range=request.headers.get("Range")
             )
+        elif _is_azure_blob_url(result.get("href", "")):
+            return _stream_from_azure_blob(
+                result["href"], filename=filename, mimetype=result.get("type"), bytes_range=request.headers.get("Range")
+            )
         elif "output_dir" in result:
             out_dir_url = result["output_dir"]
             if out_dir_url.startswith("s3://"):
@@ -1103,23 +1108,8 @@ def register_views_batch_jobs(
         elif "json_response" in result:
             return jsonify(result["json_response"])
         else:
-            # Let the backend stream assets it keeps elsewhere (e.g. Azure Blob Storage).
-            stream = backend_implementation.batch_jobs.get_result_asset_stream(
-                job_id=job_id, user_id=user_id, asset=result, bytes_range=request.headers.get("Range")
-            )
-            if stream is None:
-                _log.error(f"Unsupported job result: {result!r}")
-                raise InternalException("Unsupported job result")
-            resp = flask.Response(
-                response=stream.chunks,
-                status=206 if stream.content_range else 200,
-                mimetype=result.get("type"),
-            )
-            resp.headers["Accept-Ranges"] = "bytes"
-            resp.headers["Content-Length"] = stream.content_length
-            if stream.content_range:
-                resp.headers["Content-Range"] = stream.content_range
-            return resp
+            _log.error(f"Unsupported job result: {result!r}")
+            raise InternalException("Unsupported job result")
 
     def _stream_from_s3(s3_url, *, filename, mimetype: Optional[str], bytes_range: Optional[str]):
         # Local imports as S3 requirements are optional
@@ -1154,6 +1144,48 @@ def register_views_batch_jobs(
                 ) from e
 
             raise
+
+    def _is_azure_blob_url(href: str) -> bool:
+        parsed = urlparse(href)
+        return parsed.scheme == "https" and (parsed.hostname or "").endswith(".blob.core.windows.net")
+
+    def _stream_from_azure_blob(blob_url, *, filename, mimetype: Optional[str], bytes_range: Optional[str]):
+        # Local imports as Azure requirements are optional
+        from azure.core.exceptions import ResourceNotFoundError
+        from azure.identity import DefaultAzureCredential
+        from azure.storage.blob import BlobClient
+
+        # Credentials from the environment, e.g. AKS workload identity or a managed identity.
+        blob_client = BlobClient.from_blob_url(blob_url, credential=DefaultAzureCredential())
+        try:
+            size = blob_client.get_blob_properties().size
+        except ResourceNotFoundError as e:
+            blob_client.close()
+            _log.exception(f"Not found: {blob_url}")
+            raise NotFoundException(message=f"Not found: {filename}") from e
+
+        offset, length, content_range = 0, size, None
+        if bytes_range:
+            parsed_range = werkzeug.http.parse_range_header(bytes_range)
+            bounds = parsed_range.range_for_length(size) if parsed_range else None
+            if bounds is None:
+                blob_client.close()
+                raise OpenEOApiException(
+                    code="RangeNotSatisfiable", status_code=416, message=f"Invalid Range {bytes_range}"
+                )
+            offset, length = bounds[0], bounds[1] - bounds[0]
+            content_range = parsed_range.to_content_range_header(size)
+
+        def chunks():
+            with blob_client:
+                yield from blob_client.download_blob(offset=offset, length=length).chunks()
+
+        resp = flask.Response(response=chunks(), status=206 if content_range else 200, mimetype=mimetype)
+        resp.headers["Accept-Ranges"] = "bytes"
+        resp.headers["Content-Length"] = length
+        if content_range:
+            resp.headers["Content-Range"] = content_range
+        return resp
 
     @blueprint.route("/jobs/<job_id>/results/items/<user_base64>/<secure_key>/<path:item_id>", methods=["GET"])
     def get_job_result_item_signed(job_id, user_base64, secure_key, item_id):

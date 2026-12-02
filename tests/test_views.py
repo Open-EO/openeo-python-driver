@@ -25,7 +25,6 @@ from openeo.utils.version import ComparableVersion
 from openeo_driver.asset_urls import AssetUrl
 from openeo_driver.backend import (
     BatchJobMetadata,
-    BatchJobResultAssetStream,
     BatchJobResultMetadata,
     BatchJobs,
     OpenEoBackendImplementation,
@@ -3880,65 +3879,89 @@ class TestBatchJobs:
         ) in caplog.record_tuples
 
     @contextmanager
-    def _job_with_backend_streamed_asset(self, data: bytes, stream_supported: bool = True):
-        """Finished job with an asset that only the backend can stream (e.g. an Azure Blob Storage href)."""
+    def _job_with_asset(self, href: str):
         job_id = "07024ee9-7847-4b8a-b260-6c879a2b3cdc"
-        asset = {
-            "href": f"https://acc.blob.core.windows.net/cont/batch_jobs/{job_id}/output.tiff",
-            "type": "image/tiff; application=geotiff",
-            "roles": ["data"],
-        }
-
-        def get_result_asset_stream(*, job_id, user_id, asset, bytes_range=None):
-            if not stream_supported:
-                return None
-            if bytes_range:
-                start, end = (int(x) for x in bytes_range.removeprefix("bytes=").split("-"))
-                if start >= len(data):
-                    raise OpenEOApiException(code="RangeNotSatisfiable", status_code=416, message="Invalid Range")
-                part = data[start : end + 1]
-                return BatchJobResultAssetStream(
-                    chunks=[part], content_length=len(part), content_range=f"bytes {start}-{end}/{len(data)}"
-                )
-            # Several chunks, to check that the response streams all of them.
-            return BatchJobResultAssetStream(chunks=[data[:3], data[3:]], content_length=len(data))
-
+        asset = {"href": href, "type": "image/tiff; application=geotiff", "roles": ["data"]}
         with self._fresh_job_registry(), mock.patch.dict(dummy_backend.DummyBatchJobs._job_result_registry):
             dummy_backend.DummyBatchJobs._update_status(job_id=job_id, user_id=TEST_USER, status="finished")
             dummy_backend.DummyBatchJobs.set_result_metadata(
                 job_id=job_id, user_id=TEST_USER, metadata=BatchJobResultMetadata(assets={"output.tiff": asset})
             )
-            with mock.patch.object(
-                dummy_backend.DummyBatchJobs, "get_result_asset_stream", side_effect=get_result_asset_stream
-            ) as stream:
-                yield job_id, asset, stream
+            yield job_id
 
-    def test_download_result_streamed_by_backend(self, api):
-        with self._job_with_backend_streamed_asset(b"tiffdata") as (job_id, asset, stream):
+    @pytest.fixture
+    def azure_blob(self):
+        """Blob with content b"tiffdata", served by a mocked Azure BlobClient."""
+        data = b"tiffdata"
+        with mock.patch("azure.storage.blob.BlobClient.from_blob_url") as from_blob_url, mock.patch(
+            "azure.identity.DefaultAzureCredential", return_value="credential"
+        ):
+            blob_client = from_blob_url.return_value
+            blob_client.get_blob_properties.return_value.size = len(data)
+
+            def download_blob(offset=0, length=None):
+                part = data[offset : None if length is None else offset + length]
+                downloader = mock.Mock()
+                # Several chunks, to check that the response streams all of them.
+                downloader.chunks.return_value = iter([part[:3], part[3:]])
+                return downloader
+
+            blob_client.download_blob.side_effect = download_blob
+            yield from_blob_url
+
+    AZURE_BLOB_URL = (
+        "https://acc.blob.core.windows.net/cont/batch_jobs/07024ee9-7847-4b8a-b260-6c879a2b3cdc/output.tiff"
+    )
+
+    def test_download_result_with_azure_blob_storage(self, api, azure_blob):
+        with self._job_with_asset(self.AZURE_BLOB_URL) as job_id:
             resp = api.get(f"/jobs/{job_id}/results/assets/output.tiff", headers=self.AUTH_HEADER)
         assert resp.assert_status_code(200).data == b"tiffdata"
         assert resp.headers["Content-Type"] == "image/tiff; application=geotiff"
         assert resp.headers["Content-Length"] == "8"
         assert resp.headers["Accept-Ranges"] == "bytes"
-        stream.assert_called_once_with(job_id=job_id, user_id=TEST_USER, asset=asset, bytes_range=None)
+        azure_blob.assert_called_once_with(self.AZURE_BLOB_URL, credential="credential")
 
-    def test_download_result_streamed_by_backend_supports_range_request(self, api):
-        with self._job_with_backend_streamed_asset(b"tiffdata") as (job_id, asset, stream):
-            ranged = api.get(
-                f"/jobs/{job_id}/results/assets/output.tiff", headers={**self.AUTH_HEADER, "Range": "bytes=0-3"}
+    @pytest.mark.parametrize(
+        ["bytes_range", "expected_data", "expected_content_range"],
+        [
+            ("bytes=0-3", b"tiff", "bytes 0-3/8"),
+            ("bytes=4-", b"data", "bytes 4-7/8"),
+            ("bytes=-2", b"ta", "bytes 6-7/8"),
+        ],
+    )
+    def test_download_result_with_azure_blob_storage_supports_range_request(
+        self, api, azure_blob, bytes_range, expected_data, expected_content_range
+    ):
+        with self._job_with_asset(self.AZURE_BLOB_URL) as job_id:
+            resp = api.get(
+                f"/jobs/{job_id}/results/assets/output.tiff", headers={**self.AUTH_HEADER, "Range": bytes_range}
             )
-            out_of_range = api.get(
+        assert resp.assert_status_code(206).data == expected_data
+        assert resp.headers["Content-Length"] == str(len(expected_data))
+        assert resp.headers["Content-Range"] == expected_content_range
+
+    def test_download_result_with_azure_blob_storage_range_not_satisfiable(self, api, azure_blob):
+        with self._job_with_asset(self.AZURE_BLOB_URL) as job_id:
+            resp = api.get(
                 f"/jobs/{job_id}/results/assets/output.tiff", headers={**self.AUTH_HEADER, "Range": "bytes=8-10"}
             )
-        assert ranged.assert_status_code(206).data == b"tiff"
-        assert ranged.headers["Content-Length"] == "4"
-        assert ranged.headers["Content-Range"] == "bytes 0-3/8"
-        out_of_range.assert_error(416, "RangeNotSatisfiable")
+        resp.assert_error(416, "RangeNotSatisfiable")
 
-    def test_download_result_not_supported_by_backend(self, api):
-        with self._job_with_backend_streamed_asset(b"tiffdata", stream_supported=False) as (job_id, asset, stream):
+    def test_download_result_with_azure_blob_storage_not_found(self, api, azure_blob, caplog):
+        from azure.core.exceptions import ResourceNotFoundError
+
+        azure_blob.return_value.get_blob_properties.side_effect = ResourceNotFoundError("nope")
+        with self._job_with_asset(self.AZURE_BLOB_URL) as job_id:
+            resp = api.get(f"/jobs/{job_id}/results/assets/output.tiff", headers=self.AUTH_HEADER)
+        resp.assert_error(404, "NotFound", message="Not found: output.tiff")
+        assert ("openeo_driver.views", logging.ERROR, f"Not found: {self.AZURE_BLOB_URL}") in caplog.record_tuples
+
+    def test_download_result_with_other_https_href_is_unsupported(self, api, azure_blob):
+        with self._job_with_asset("https://example.test/output.tiff") as job_id:
             resp = api.get(f"/jobs/{job_id}/results/assets/output.tiff", headers=self.AUTH_HEADER)
         resp.assert_error(500, "Internal", message="Server error: Unsupported job result")
+        azure_blob.assert_not_called()
 
     @mock.patch("time.time", mock.MagicMock(return_value=3456))
     @pytest.mark.parametrize("backend_config_overrides", [{"url_signer": UrlSigner(secret="123&@#", expiration=1000)}])
