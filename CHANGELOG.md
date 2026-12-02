@@ -23,6 +23,7 @@ and start a new "In Progress" section above it.
 
 ## In progress: 0.142.0
 
+- Add `BatchJobs.get_result_asset_stream` hook so backends can stream result assets the web layer can't serve itself (e.g. hrefs to Azure Blob Storage), with range request support, instead of failing with "Unsupported job result"
 - Support non-standard `audience` query parameter on `GET /jobs/{job_id}/logs` (e.g. `all` to include developer-only logs), passed to `BatchJobs.get_log_entries` ([openeo-geotrellis-extensions#872](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/872))
 - Add `resample_cube_temporal` process (`DriverDataCube.resample_cube_temporal`, dry-run support, validation of `dimension`/`valid_within`)
 - Require at least Python 3.11 (drop support for Python 3.8, 3.9 and 3.10 [#370](https://github.com/Open-EO/openeo-python-driver/issues/370))
