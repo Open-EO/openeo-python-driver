@@ -40,6 +40,7 @@ and start a new "In Progress" section above it.
 - Improve compatibility (address failing unit tests) with Python 3.12, 3.13 and 3.14 ([#541](https://github.com/Open-EO/openeo-python-driver/issues/541))
 - `export_workspace`: support not merging `derived_from` links into a STAC Collection. ([Open-EO/openeo-geopyspark-driver#1922](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1922))
 - Require `openeo-python-client>=0.55.0` for `CubeMetadata.has_spatial_dimensions`.
+- `export_workspace`: speed up merging `derived_from` links into a large existing STAC Collection.
 
 
 ## 0.141.0
