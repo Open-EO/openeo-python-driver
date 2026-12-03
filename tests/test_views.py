@@ -1,3 +1,4 @@
+import base64
 import json
 import logging
 import os
@@ -23,6 +24,7 @@ import werkzeug.exceptions
 from openeo.utils.version import ComparableVersion
 
 from openeo_driver.asset_urls import AssetUrl
+from openeo_driver.integrations.azure.asset_urls import AzureBlobSasAssetUrls
 from openeo_driver.backend import (
     BatchJobMetadata,
     BatchJobResultMetadata,
@@ -2504,6 +2506,50 @@ class TestBatchJobs:
                     ],
                 }
             )
+
+    @pytest.mark.parametrize(
+        "backend_config_overrides",
+        [
+            {
+                "asset_url": AzureBlobSasAssetUrls(
+                    containers=["https://acc.blob.core.windows.net/cont"],
+                    account_keys={"acc": base64.b64encode(b"account-key").decode()},
+                )
+            }
+        ],
+    )
+    def test_get_job_results_with_azure_blob_sas_urls(self, api110, backend_config_overrides):
+        job_id = "07024ee9-7847-4b8a-b260-6c879a2b3cdc"
+        azure_href = f"https://acc.blob.core.windows.net/cont/batch_jobs/{job_id}/openEO.tif"
+        with self._fresh_job_registry(), mock.patch.dict(dummy_backend.DummyBatchJobs._job_result_registry):
+            dummy_backend.DummyBatchJobs._update_status(job_id=job_id, user_id=TEST_USER, status="finished")
+            dummy_backend.DummyBatchJobs.set_result_metadata(
+                job_id=job_id,
+                user_id=TEST_USER,
+                metadata=BatchJobResultMetadata(
+                    assets={
+                        "openEO.tif": {"href": azure_href, "type": "image/tiff; application=geotiff"},
+                        "local.tif": {"output_dir": "/data/jobs", "type": "image/tiff; application=geotiff"},
+                    }
+                ),
+            )
+            resp = api110.get(f"/jobs/{job_id}/results", headers=self.AUTH_HEADER)
+
+        assets = resp.assert_status_code(200).json["assets"]
+        # Azure Blob asset: direct, read-only SAS URL.
+        azure_url = urllib.parse.urlparse(assets["openEO.tif"]["href"])
+        assert azure_url._replace(query="").geturl() == azure_href
+        assert urllib.parse.parse_qs(azure_url.query) == {
+            "se": [dirty_equals.IsStr()],
+            "sig": [dirty_equals.IsStr()],
+            "sp": ["r"],
+            "spr": ["https"],
+            "sr": ["b"],
+            "st": [dirty_equals.IsStr()],
+            "sv": [dirty_equals.IsStr()],
+        }
+        # Other asset: default URL to this web app.
+        assert assets["local.tif"]["href"] == f"http://oeo.net/openeo/1.1.0/jobs/{job_id}/results/assets/local.tif"
 
     @pytest.mark.parametrize(
         "backend_config_overrides",

@@ -23,6 +23,7 @@ and start a new "In Progress" section above it.
 
 ## In progress: 0.142.0
 
+- Add `openeo_driver.integrations.azure.asset_urls.AzureBlobSasAssetUrls`, an `asset_url` implementation that gives batch job result assets stored in Azure Blob Storage direct, read-only SAS URLs (user delegation SAS with credentials from the environment, e.g. AKS workload identity, or signed with a storage account key), so clients download them from Azure instead of through the web app. Requires the new `azure` extra. ([openeo-geopyspark-driver#1975](https://github.com/Open-EO/openeo-geopyspark-driver/pull/1975))
 - Support non-standard `audience` query parameter on `GET /jobs/{job_id}/logs` (e.g. `all` to include developer-only logs), passed to `BatchJobs.get_log_entries` ([openeo-geotrellis-extensions#872](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/872))
 - Add `resample_cube_temporal` process (`DriverDataCube.resample_cube_temporal`, dry-run support, validation of `dimension`/`valid_within`)
 - Require at least Python 3.11 (drop support for Python 3.8, 3.9 and 3.10 [#370](https://github.com/Open-EO/openeo-python-driver/issues/370))
@@ -40,6 +41,7 @@ and start a new "In Progress" section above it.
 - Improve compatibility (address failing unit tests) with Python 3.12, 3.13 and 3.14 ([#541](https://github.com/Open-EO/openeo-python-driver/issues/541))
 - `export_workspace`: support not merging `derived_from` links into a STAC Collection. ([Open-EO/openeo-geopyspark-driver#1922](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1922))
 - Require `openeo-python-client>=0.55.0` for `CubeMetadata.has_spatial_dimensions`.
+- `export_workspace`: speed up merging `derived_from` links into a large existing STAC Collection.
 - Expose the asset's relative path as `file:local_path` on batch job result assets, falling back to the relative path derived from the asset key/href for older jobs ([Open-EO/openeo-geopyspark-driver#1528](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1528))
 
 
