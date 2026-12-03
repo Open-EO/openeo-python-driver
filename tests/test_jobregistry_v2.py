@@ -14,7 +14,7 @@ from openeo_driver.errors import JobNotFoundException, OpenEOApiException
 from openeo_driver.jobregistry import ElasticJobRegistry, EjrApiError, EjrApiResponseError
 from openeo_driver.jobregistry_v2 import ElasticJobRegistryV2
 from openeo_driver.testing import config_overrides
-from openeo_driver.util.auth import ClientCredentials
+from openeo_driver.util.auth import ClientCredentials, WorkloadIdentityCredentials
 
 API = "https://ejr.test"
 JOBS = API + "/v2/jobs"
@@ -743,3 +743,26 @@ class TestApiVersionSelection:
             setup_auth=False, cli_args=argparse.Namespace(backend_id="unittests", show_curl=False)
         )
         assert type(registry) is expected
+
+
+def test_workload_identity_auth(requests_mock, tmp_path):
+    token_file = tmp_path / "azure-identity-token"
+    token_file.write_text("service-account-token")
+    token_endpoint = requests_mock.post(
+        "https://login.test/tenant-1/oauth2/v2.0/token",
+        json={"token_type": "Bearer", "access_token": "entra-access-token", "expires_in": 3600},
+    )
+    get = requests_mock.get(JOBS + "/j-123", json=JOB, headers={"ETag": ETAG})
+    registry = ElasticJobRegistryV2(api_url=API, backend_id="unittests")
+    registry.setup_auth_oidc_client_credentials(
+        WorkloadIdentityCredentials(
+            tenant_id="tenant-1",
+            client_id="caller-app",
+            scope="api://registry/.default",
+            token_file=str(token_file),
+            authority_host="https://login.test/",
+        )
+    )
+    assert registry.get_job("j-123", user_id="john") == JOB
+    assert get.last_request.headers["Authorization"] == "Bearer entra-access-token"
+    assert token_endpoint.call_count == 1

@@ -10,6 +10,7 @@ from openeo.rest.auth.oidc import (
     AccessTokenResult,
     OidcClientCredentialsAuthenticator,
     OidcClientInfo,
+    OidcException,
     OidcProviderInfo,
 )
 from openeo.util import str_truncate
@@ -66,6 +67,70 @@ class ClientCredentials(NamedTuple):
             raise ValueError(f"Failed parsing {cls.__name__} from credentials string")
 
 
+class WorkloadIdentityCredentials(NamedTuple):
+    """
+    Azure workload identity (federated credentials) for the OAuth client credentials flow:
+    the pod's projected Kubernetes service account token is exchanged for an Entra ID access token
+    of an app registration, so no client secret has to be stored or rotated.
+
+    The Azure workload identity webhook provides the tenant ID, token file and authority host
+    (`AZURE_TENANT_ID`, `AZURE_FEDERATED_TOKEN_FILE`, `AZURE_AUTHORITY_HOST`).
+    `client_id` is the app registration of the caller (which must have a federated credential
+    for the pod's service account) and `scope` is the target API's scope, e.g. `api://<app-id>/.default`.
+    """
+
+    tenant_id: str
+    client_id: str
+    scope: str
+    token_file: str
+    authority_host: str = "https://login.microsoftonline.com/"
+
+    @property
+    def token_url(self) -> str:
+        return f"{self.authority_host.rstrip('/')}/{self.tenant_id}/oauth2/v2.0/token"
+
+
+class _WorkloadIdentityAuthenticator:
+    """Get access tokens with `WorkloadIdentityCredentials` (OAuth client credentials with a client assertion)."""
+
+    _REQUEST_TIMEOUT = 20
+
+    def __init__(self, credentials: WorkloadIdentityCredentials, session: Optional[requests.Session] = None):
+        self._credentials = credentials
+        self._session = session or requests.Session()
+
+    def get_tokens(self) -> AccessTokenResult:
+        # Read the assertion for every token request: the kubelet rotates the projected token.
+        with open(self._credentials.token_file) as f:
+            assertion = f.read().strip()
+        resp = self._session.post(
+            self._credentials.token_url,
+            data={
+                "grant_type": "client_credentials",
+                "client_id": self._credentials.client_id,
+                "scope": self._credentials.scope,
+                "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+                "client_assertion": assertion,
+            },
+            timeout=self._REQUEST_TIMEOUT,
+        )
+        if resp.status_code != 200:
+            try:
+                data = resp.json()
+                detail = f"{data.get('error')}: {(data.get('error_description') or '').splitlines()[0]}"
+            except Exception:
+                detail = f"status {resp.status_code}"
+            raise OidcException(f"Failed to get access token for client {self._credentials.client_id!r}: {detail}")
+        data = resp.json()
+        fields = {
+            "access_token": data["access_token"],
+            "expires_in": data.get("expires_in"),
+            "token_type": data.get("token_type", "Bearer"),
+        }
+        # `token_type` is not a field in all supported openeo versions.
+        return AccessTokenResult(**{k: v for k, v in fields.items() if k in AccessTokenResult._fields})
+
+
 class _AccessTokenCache(NamedTuple):
     access_token: str
     expires_at: float
@@ -87,13 +152,13 @@ class ClientCredentialsAccessTokenHelper:
     def __init__(
         self,
         *,
-        credentials: Optional[ClientCredentials] = None,
+        credentials: Union[ClientCredentials, WorkloadIdentityCredentials, None] = None,
         session: Optional[requests.Session] = None,
         default_ttl: float = 5 * 60,
         expiration_buffer: float = 300,
     ):
         self._session = session
-        self._authenticator: Optional[OidcClientCredentialsAuthenticator] = None
+        self._authenticator: Union[OidcClientCredentialsAuthenticator, _WorkloadIdentityAuthenticator, None] = None
         self._cache = _AccessTokenCache("", 0)
         self._default_ttl = default_ttl
         self._expiration_buffer = expiration_buffer
@@ -101,14 +166,17 @@ class ClientCredentialsAccessTokenHelper:
         if credentials:
             self.setup_credentials(credentials)
 
-    def setup_credentials(self, credentials: ClientCredentials) -> None:
+    def setup_credentials(self, credentials: Union[ClientCredentials, WorkloadIdentityCredentials]) -> None:
         """
-        Set up an `OidcClientCredentialsAuthenticator`
-        (that allows to fetch access tokens)
-        using the given client credentials and OIDC issuer configuration.
+        Set up an authenticator (that allows to fetch access tokens):
+        an `OidcClientCredentialsAuthenticator` for client credentials with OIDC issuer configuration,
+        or a client assertion based one for Azure workload identity.
         """
         # TODO: eliminate need for this separate `setup` and just do it always from `__init__`?
         self._cache = _AccessTokenCache("", 0)
+        if isinstance(credentials, WorkloadIdentityCredentials):
+            self._authenticator = _WorkloadIdentityAuthenticator(credentials=credentials, session=self._session)
+            return
         # _log.debug(f"Setting up {self.__class__.__name__} with {credentials!r}")
         oidc_provider = OidcProviderInfo(
             issuer=credentials.oidc_issuer,

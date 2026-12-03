@@ -32,7 +32,7 @@ from openeo_driver.testing import (
     caplog_with_custom_formatter,
     config_overrides,
 )
-from openeo_driver.util.auth import ClientCredentials
+from openeo_driver.util.auth import ClientCredentials, WorkloadIdentityCredentials
 from openeo_driver.util.logging import ExtraLoggingFilter
 
 DUMMY_PROCESS = {
@@ -88,6 +88,53 @@ def test_get_ejr_credentials_from_env_strictness_compact(monkeypatch):
         _ = get_ejr_credentials_from_env()
     creds = get_ejr_credentials_from_env(strict=False)
     assert creds is None
+
+
+WORKLOAD_IDENTITY_ENV = {
+    "OPENEO_EJR_AZURE_CLIENT_ID": "caller-app",
+    "OPENEO_EJR_AZURE_SCOPE": "api://registry/.default",
+    "AZURE_CLIENT_ID": "pod-identity",
+    "AZURE_TENANT_ID": "tenant-1",
+    "AZURE_FEDERATED_TOKEN_FILE": "/var/run/secrets/azure/tokens/azure-identity-token",
+    "AZURE_AUTHORITY_HOST": "https://login.test/",
+}
+
+
+def test_get_ejr_credentials_from_env_workload_identity():
+    creds = get_ejr_credentials_from_env(WORKLOAD_IDENTITY_ENV)
+    assert creds == WorkloadIdentityCredentials(
+        tenant_id="tenant-1",
+        client_id="caller-app",
+        scope="api://registry/.default",
+        token_file="/var/run/secrets/azure/tokens/azure-identity-token",
+        authority_host="https://login.test/",
+    )
+
+
+def test_get_ejr_credentials_from_env_workload_identity_default_authority():
+    env = {k: v for k, v in WORKLOAD_IDENTITY_ENV.items() if k != "AZURE_AUTHORITY_HOST"}
+    creds = get_ejr_credentials_from_env(env)
+    assert creds.authority_host == "https://login.microsoftonline.com/"
+
+
+def test_get_ejr_credentials_from_env_workload_identity_precedence():
+    env = dict(
+        WORKLOAD_IDENTITY_ENV,
+        OPENEO_EJR_OIDC_ISSUER="https://id.example",
+        OPENEO_EJR_OIDC_CLIENT_ID="c-9876",
+        OPENEO_EJR_OIDC_CLIENT_SECRET="!@#$%%",
+    )
+    assert isinstance(get_ejr_credentials_from_env(env), WorkloadIdentityCredentials)
+
+
+def test_get_ejr_credentials_from_env_strictness_workload_identity():
+    env = {k: v for k, v in WORKLOAD_IDENTITY_ENV.items() if k not in {"OPENEO_EJR_AZURE_SCOPE", "AZURE_TENANT_ID"}}
+    with pytest.raises(
+        EjrError,
+        match=r"Failed building WorkloadIdentityCredentials from env: missing \['OPENEO_EJR_AZURE_SCOPE', 'AZURE_TENANT_ID'\]",
+    ):
+        _ = get_ejr_credentials_from_env(env)
+    assert get_ejr_credentials_from_env(env, strict=False) is None
 
 
 def test_get_partial_job_status():

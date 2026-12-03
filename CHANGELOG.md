@@ -41,6 +41,7 @@ and start a new "In Progress" section above it.
 - `export_workspace`: support not merging `derived_from` links into a STAC Collection. ([Open-EO/openeo-geopyspark-driver#1922](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1922))
 - Add an opt-in `ElasticJobRegistryV2` client for the EJR `/v2/jobs` API, with dedicated user/active/cleanup listings, structured `next_page` continuations encoded in cursor links, and ETag-based conditional updates and deletions, alongside the unchanged legacy client. The legacy v1 API stays the default: opt in to v2 through the `ejr_api_version="v2"` backend config setting, the `api_version` argument of the new `build_elastic_job_registry()` factory, or the `OPENEO_EJR_API_VERSION=v2` env var for the `jobregistry` CLI.
 - Reject a zero page size instead of treating it as an unbounded jobs-v2 listing.
+- EJR client: support Azure workload identity (federated credentials) instead of a client secret. Set `OPENEO_EJR_AZURE_CLIENT_ID` (the caller's app registration) and `OPENEO_EJR_AZURE_SCOPE` (e.g. `api://<registry-app-id>/.default`); `get_ejr_credentials_from_env()` then exchanges the pod's projected service account token (`AZURE_FEDERATED_TOKEN_FILE`, `AZURE_TENANT_ID`, injected by the workload identity webhook) for an Entra ID access token with that scope.
 
 
 ## 0.141.0

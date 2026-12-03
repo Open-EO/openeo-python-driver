@@ -24,7 +24,11 @@ from openeo_driver.backend import BatchJobMetadata, JobListing
 from openeo_driver.config import get_backend_config
 from openeo_driver.constants import JOB_STATUS
 from openeo_driver.errors import InternalException, JobNotFoundException
-from openeo_driver.util.auth import ClientCredentials, ClientCredentialsAccessTokenHelper
+from openeo_driver.util.auth import (
+    ClientCredentials,
+    ClientCredentialsAccessTokenHelper,
+    WorkloadIdentityCredentials,
+)
 from openeo_driver.util.logging import ExtraLoggingFilter
 from openeo_driver.utils import generate_unique_id
 
@@ -268,10 +272,31 @@ class EjrApiResponseError(EjrApiError):
 
 def get_ejr_credentials_from_env(
     env: Optional[typing.Mapping] = None, *, strict: bool = True
-) -> Union[ClientCredentials, None]:
+) -> Union[ClientCredentials, WorkloadIdentityCredentials, None]:
     # TODO only really used in openeo-geopyspark-driver atm
     # TODO Generalize this functionality (map env vars to NamedTuple) in some way?
     env = env or os.environ
+
+    if env.get("OPENEO_EJR_AZURE_CLIENT_ID"):
+        # Azure workload identity: `OPENEO_EJR_AZURE_CLIENT_ID` is the caller's app registration,
+        # which is not necessarily the pod's own workload identity (`AZURE_CLIENT_ID`).
+        # The other `AZURE_*` variables are injected by the Azure workload identity webhook.
+        env_var_mapping = {
+            "client_id": "OPENEO_EJR_AZURE_CLIENT_ID",
+            "scope": "OPENEO_EJR_AZURE_SCOPE",
+            "tenant_id": "AZURE_TENANT_ID",
+            "token_file": "AZURE_FEDERATED_TOKEN_FILE",
+        }
+        missing = [e for e in env_var_mapping.values() if not env.get(e)]
+        if missing:
+            if strict:
+                raise EjrError(f"Failed building {WorkloadIdentityCredentials.__name__} from env: missing {missing!r}")
+        else:
+            kwargs = {a: env[e] for a, e in env_var_mapping.items()}
+            if env.get("AZURE_AUTHORITY_HOST"):
+                kwargs["authority_host"] = env["AZURE_AUTHORITY_HOST"]
+            _log.debug("Got EJR credentials from env vars (Azure workload identity)")
+            return WorkloadIdentityCredentials(**kwargs)
 
     if os.environ.get("OPENEO_EJR_OIDC_CLIENT_CREDENTIALS"):
         creds = ClientCredentials.from_credentials_string(
@@ -354,8 +379,10 @@ class ElasticJobRegistry(JobRegistryInterface):
         assert self._backend_id
         return self._backend_id
 
-    def setup_auth_oidc_client_credentials(self, credentials: ClientCredentials) -> None:
-        """Set up OIDC client credentials authentication."""
+    def setup_auth_oidc_client_credentials(
+        self, credentials: Union[ClientCredentials, WorkloadIdentityCredentials]
+    ) -> None:
+        """Set up OAuth client credentials authentication (with client secret or Azure workload identity)."""
         # TODO: just move this to __init__ instead of requiring this additional setup method?
         self._access_token_helper.setup_credentials(credentials)
 
