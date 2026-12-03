@@ -34,6 +34,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 
 from openeo_driver.backend import (
     BatchJobMetadata,
+    BatchJobs,
     ErrorSummary,
     JobListing,
     OpenEoBackendImplementation,
@@ -1037,40 +1038,34 @@ def register_views_batch_jobs(
         result_metadata = backend_implementation.batch_jobs.get_result_metadata(
             job_id=job_id, user_id=user_id
         )
-        result: Optional[dict] = None
         if result_metadata.items:
-            result = None
-            for item_key, item in result_metadata.items.items():
-                for asset_key, asset in item.get("assets").items():
-                    # TODO: "output_dir" is an openeo-geopyspark-driver-specific implementation detail
-                    out_dir = asset.get("output_dir","")
-                    # TODO: undocumented (or openeo-geopyspark-driver-specific) assumption
-                    #       that href is local path instead of valid href (e.g. with a URL scheme)?
-                    common = os.path.commonpath([asset.get("href",""),out_dir])
-                    href =  os.path.relpath(asset.get("href",""),common)
-                    if href == filename:
-                        if result == None:
-                            result = asset
-                        else:
-                            raise OpenEOApiException("multiple assets with filename {n!r}".format(n=filename))
+            assets = [asset for item in result_metadata.items.values() for asset in item.get("assets", {}).values()]
         else:
-            results = result_metadata.assets
-            # TODO: deprecated assumption that filename == asset key
-            if filename in results.keys():
-                result = results[filename]
-            else:
-                # TODO: why is this in the else-branch of `if result_metadata.items`?
-                for link in result_metadata.links:
-                    if link.get("rel") != "original":
-                        continue
-                    file_paths = get_files_from_stac_catalog(link["href"], include_metadata=True, relative_paths=True)
-                    _log.debug("file_paths: " + repr(file_paths))
-                    link_root = os.path.dirname(link["href"])
-                    if filename in file_paths:
-                        result = {
-                            "output_dir": link_root,
-                            "href": filename,
-                        }
+            assets = list(result_metadata.assets.values())
+
+        # Asset keys are just identifiers: look up the asset by its path relative to the job's results instead.
+        matching_assets = [
+            asset
+            for asset in assets
+            if not asset.get(BatchJobs.ASSET_PUBLIC_HREF) and asset.get(BatchJobs.ASSET_LOCAL_PATH) == filename
+        ]
+        if len(matching_assets) > 1:
+            raise OpenEOApiException("multiple assets with filename {n!r}".format(n=filename))
+        result: Optional[dict] = matching_assets[0] if matching_assets else None
+
+        if result is None and not result_metadata.items:
+            # TODO: why is this only done when there are no items?
+            for link in result_metadata.links:
+                if link.get("rel") != "original":
+                    continue
+                file_paths = get_files_from_stac_catalog(link["href"], include_metadata=True, relative_paths=True)
+                _log.debug("file_paths: " + repr(file_paths))
+                link_root = os.path.dirname(link["href"])
+                if filename in file_paths:
+                    result = {
+                        "output_dir": link_root,
+                        "href": filename,
+                    }
 
         if result is None:
             result = result_metadata.get_downloadable_by_filename(filename=filename)

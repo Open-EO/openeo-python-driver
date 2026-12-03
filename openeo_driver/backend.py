@@ -490,6 +490,9 @@ class BatchJobMetadata(NamedTuple):
 @dataclasses.dataclass(frozen=True)
 class BatchJobResultMetadata:
     # Basic dataclass based wrapper for batch job result metadata (allows cleaner code navigation and discovery)
+    # Asset keys are just identifiers: every asset (in `assets` and in the items of `items`) MUST specify its path
+    # relative to the job's results with a `BatchJobs.ASSET_LOCAL_PATH` property,
+    # unless it has a `BatchJobs.ASSET_PUBLIC_HREF` (or is not an actual asset, e.g. `"asset": False`).
     # TODO: a flat top-level asset list is a deprecated concept, migrate to a proper 'collection -> items -> asset' hierachy
     assets: Dict[str, dict] = dataclasses.field(default_factory=dict)
     items: Dict[str, dict] = dataclasses.field(default_factory=dict)
@@ -572,6 +575,9 @@ class BatchJobs(MicroService):
     """
 
     ASSET_PUBLIC_HREF = "public_href"
+    # Required property (STAC file extension) of result assets (without public href):
+    # the asset's path relative to the job's results, e.g. as used in the asset's download URL.
+    ASSET_LOCAL_PATH = "file:local_path"
 
     def __init__(self):
         # TODO #275 this "proxy_user" feature is YARN (VITO) specific. Move it to oppeno-geopyspark-driver?
@@ -698,9 +704,9 @@ class BatchJobs(MicroService):
 
     def get_result_assets(self, job_id: str, user_id: str) -> Dict[str, dict]:
         """
-        Return result assets as (filename, metadata) mapping: `filename` is the part that
-        the user can see (in download url), `metadata` contains internal (root) dir where
-        output is stored.
+        Return result assets as (asset key, metadata) mapping: `metadata` contains internal (root) dir where
+        output is stored and the asset's relative path (`ASSET_LOCAL_PATH`), which is the part that
+        the user can see (in download url).
 
         related:
         https://openeo.org/documentation/1.0/developers/api/reference.html#tag/Batch-Jobs/operation/list-results

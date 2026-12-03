@@ -2365,7 +2365,6 @@ class TestBatchJobs:
                 "href": "http://storage.test/r362/res.tiff?sgn=23432ldf348fl4r349",
                 "roles": ["data"],
                 "title": "output.tiff",
-                "file:local_path": "output.tiff",
                 "type": "application/tiff",
             }
         }
@@ -2528,8 +2527,16 @@ class TestBatchJobs:
                 user_id=TEST_USER,
                 metadata=BatchJobResultMetadata(
                     assets={
-                        "openEO.tif": {"href": azure_href, "type": "image/tiff; application=geotiff"},
-                        "local.tif": {"output_dir": "/data/jobs", "type": "image/tiff; application=geotiff"},
+                        "openEO.tif": {
+                            "href": azure_href,
+                            "type": "image/tiff; application=geotiff",
+                            "file:local_path": "openEO.tif",
+                        },
+                        "local.tif": {
+                            "output_dir": "/data/jobs",
+                            "type": "image/tiff; application=geotiff",
+                            "file:local_path": "local.tif",
+                        },
                     }
                 ),
             )
@@ -3107,6 +3114,7 @@ class TestBatchJobs:
                                         "type": "Polygon",
                                     },
                                     "href": "openEO_20231231T214100Z.tif",
+                                    "file:local_path": "openEO_20231231T214100Z.tif",
                                     "data_type": "float64",
                                     "nodata": "nan",
                                     "type": "image/tiff; application=geotiff",
@@ -3148,6 +3156,7 @@ class TestBatchJobs:
                                         "type": "Polygon",
                                     },
                                     "href": "s3://openeo-data-staging-waw4-1/batch_jobs/j-250605095828442799fdde3c29b5b047/openEO_20231231T214100Z_abs.tif",
+                                    "file:local_path": "openEO_20231231T214100Z_abs.tif",
                                     "output_dir" : "s3://openeo-data-staging-waw4-1/batch_jobs/j-250605095828442799fdde3c29b5b047",
                                     "data_type": "float64",
                                     "nodata": "nan",
@@ -3209,6 +3218,7 @@ class TestBatchJobs:
                                         "type": "Polygon",
                                     },
                                     "href": "openEO_20231230T214100Z.tif",
+                                    "file:local_path": "openEO_20231230T214100Z.tif",
                                     "data_type": "float64",
                                     "nodata": "nan",
                                     "type": "image/tiff; application=geotiff",
@@ -3342,12 +3352,12 @@ class TestBatchJobs:
             item_link = item_links[0]
             assert item_link["href"] == f"http://oeo.net/openeo/1.1.0/jobs/{job_id}/results/items11/TXIuVGVzdA==/6dfcff9f3d3d760f1cfca269ccc245fb/5d2db643-5cc3-4b27-8ef3-11f7d203b221_2023-12-31T21:41:00Z"
 
-    def test_get_job_results_stac_1_1_file_local_path(self, api110):
+    def test_get_job_results_stac_1_1_file_local_path(self, api110, tmp_path):
         job_id = "07024ee9-7847-4b8a-b260-6c879a2b3cdc"
         item_id = "item-2023-12-31"
-
-        def asset(**kwargs) -> dict:
-            return {"roles": ["data"], "type": "image/tiff; application=geotiff", **kwargs}
+        output_dir = tmp_path / job_id
+        (output_dir / "2023").mkdir(parents=True)
+        (output_dir / "2023" / "B04.tif").write_bytes(b"B04 data")
 
         with self._fresh_job_registry():
             dummy_backend.DummyBatchJobs._update_status(job_id=job_id, user_id=TEST_USER, status="finished")
@@ -3360,16 +3370,19 @@ class TestBatchJobs:
                             "id": item_id,
                             "properties": {"datetime": "2023-12-31T00:00:00Z"},
                             "assets": {
-                                "explicit": asset(
-                                    href="/data/jobs/j-123/2023/B04.tif",
-                                    output_dir="/data/jobs/j-123",
-                                    **{"file:local_path": "2023/B04.tif"},
-                                ),
-                                "fallback": asset(
-                                    href="/data/jobs/j-123/2023/B08.tif",
-                                    output_dir="/data/jobs/j-123",
-                                ),
-                                "no_output_dir": asset(href="s3://bucket/batch_jobs/j-123/B11.tif"),
+                                # Asset key is not the asset's relative path
+                                "B04": {
+                                    "href": str(output_dir / "2023" / "B04.tif"),
+                                    "output_dir": str(output_dir),
+                                    "file:local_path": "2023/B04.tif",
+                                    "roles": ["data"],
+                                    "type": "image/tiff; application=geotiff",
+                                },
+                                "public": {
+                                    BatchJobs.ASSET_PUBLIC_HREF: "https://storage.test/B08.tif",
+                                    "roles": ["data"],
+                                    "type": "image/tiff; application=geotiff",
+                                },
                             },
                         }
                     },
@@ -3384,12 +3397,48 @@ class TestBatchJobs:
                 .json
             )
 
-        for assets, key_prefix in [(collection["assets"], f"{item_id}_"), (item["assets"], "")]:
-            assert assets[f"{key_prefix}explicit"]["file:local_path"] == "2023/B04.tif"
-            assert assets[f"{key_prefix}fallback"]["file:local_path"] == "2023/B08.tif"
-            assert "file:local_path" not in assets[f"{key_prefix}no_output_dir"]
+            for assets, key_prefix in [(collection["assets"], f"{item_id}_"), (item["assets"], "")]:
+                assert assets[f"{key_prefix}B04"] == dirty_equals.IsPartialDict(
+                    {
+                        "href": f"http://oeo.net/openeo/1.1.0/jobs/{job_id}/results/assets/2023/B04.tif",
+                        "title": "2023/B04.tif",
+                        "file:local_path": "2023/B04.tif",
+                        "file:size": 8,
+                    }
+                )
+                assert assets[f"{key_prefix}public"] == dirty_equals.IsPartialDict(
+                    {"href": "https://storage.test/B08.tif", "title": "public"}
+                )
+                assert "file:local_path" not in assets[f"{key_prefix}public"]
 
-        assert all("file:local_path" not in item_asset for item_asset in collection["item_assets"].values())
+            assert all("file:local_path" not in item_asset for item_asset in collection["item_assets"].values())
+
+            resp = api110.get(f"/jobs/{job_id}/results/assets/2023/B04.tif", headers=self.AUTH_HEADER)
+            assert resp.assert_status_code(200).data == b"B04 data"
+            api110.get(f"/jobs/{job_id}/results/assets/B04", headers=self.AUTH_HEADER).assert_error(
+                404, "JobAssetNotFound"
+            )
+
+    @pytest.mark.parametrize("stac11", [False, True])
+    def test_get_job_results_missing_file_local_path(self, api110, stac11):
+        job_id = "07024ee9-7847-4b8a-b260-6c879a2b3cdc"
+        asset = {"href": "/data/jobs/j-123/B04.tif", "output_dir": "/data/jobs/j-123", "roles": ["data"]}
+        metadata = (
+            BatchJobResultMetadata(items={"item": {"id": "item", "assets": {"B04.tif": asset}}}, links=[])
+            if stac11
+            else BatchJobResultMetadata(assets={"B04.tif": asset})
+        )
+
+        with self._fresh_job_registry():
+            dummy_backend.DummyBatchJobs._update_status(job_id=job_id, user_id=TEST_USER, status="finished")
+            dummy_backend.DummyBatchJobs.set_result_metadata(job_id=job_id, user_id=TEST_USER, metadata=metadata)
+
+            api110.get(f"/jobs/{job_id}/results", headers=self.AUTH_HEADER).assert_error(
+                500, "Internal", message="'B04.tif' lacks 'file:local_path'"
+            )
+            api110.get(f"/jobs/{job_id}/results/assets/B04.tif", headers=self.AUTH_HEADER).assert_error(
+                404, "JobAssetNotFound"
+            )
 
     @pytest.mark.parametrize("backend_config_overrides", [{"url_signer": UrlSigner(secret="123&@#")}])
     def test_get_stac_1_1_item(self, api110, backend_implementation, backend_config_overrides):
@@ -3438,6 +3487,7 @@ class TestBatchJobs:
                                     },
                                     "href": "s3://openeo-data-staging-waw4-1/batch_jobs/j-250605095828442799fdde3c29b5b047/openEO_20231231T214100Z.tif",
                                     "output_dir":"s3://openeo-data-staging-waw4-1/batch_jobs/j-250605095828442799fdde3c29b5b047",
+                                    "file:local_path": "openEO_20231231T214100Z.tif",
                                     "nodata": "nan",
                                     "type": "image/tiff; application=geotiff",
                                     "bands": [
@@ -4076,6 +4126,7 @@ class TestBatchJobs:
                                     },
                                     "href": f"{output_root}/{job_id}/{filename}",
                                     "output_dir": f"{output_root}/{job_id}",
+                                    "file:local_path": filename,
                                     "nodata": "nan",
                                     "type": "image/tiff; application=geotiff",
                                     "bands": [
