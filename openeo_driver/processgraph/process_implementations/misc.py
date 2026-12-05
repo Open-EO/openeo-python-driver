@@ -2,15 +2,14 @@
 
 import datetime
 import logging
+import re
 import time
 from typing import Union
 
 from dateutil.relativedelta import relativedelta
-from openeo.util import rfc3339
 
 from openeo_driver.datacube import DriverDataCube
 from openeo_driver.dry_run import DryRunDataTracer
-from openeo_driver.errors import FeatureUnsupportedException
 from openeo_driver.processes import ProcessArgs, ProcessSpec
 from openeo_driver.processgraph.registry import (
     ENV_DRY_RUN_TRACER,
@@ -76,15 +75,24 @@ def discard_result(args: ProcessArgs, env: EvalEnv):
 @process_registry_100.add_function(spec=read_spec("openeo-processes/1.x/proposals/date_shift.json"))
 @process_registry_2xx.add_function(spec=read_spec("openeo-processes/2.x/proposals/date_shift.json"))
 def date_shift(args: ProcessArgs, env: EvalEnv) -> str:
-    date = rfc3339.parse_date_or_datetime(args.get_required("date", expected_type=str))
+    date = args.get_required("date", expected_type=str).upper()
     value = int(args.get_required("value", expected_type=int))
     unit = args.get_enum("unit", options={"year", "month", "week", "day", "hour", "minute", "second", "millisecond"})
+    zone = re.search(r"(?:Z|[+-]\d{2}:\d{2})\Z", date)
+    date_format = "%Y-%m-%d"
+    if zone:
+        date_format += "T%H:%M:%S.%f%z" if "." in date else "T%H:%M:%S%z"
+    start = datetime.datetime.strptime(date, date_format)
     if unit == "millisecond":
-        raise FeatureUnsupportedException(message="Millisecond unit is not supported in date_shift")
-    shifted = date + relativedelta(**{unit + "s": value})
-    if type(date) is datetime.date and type(shifted) is datetime.datetime:
-        shifted = shifted.date()
-    return rfc3339.normalize(shifted)
+        shifted = start + datetime.timedelta(milliseconds=value)
+    else:
+        shifted = start + relativedelta(**{unit + "s": value})
+    if zone is None:
+        return shifted.date().isoformat()
+
+    timespec = "milliseconds" if shifted.microsecond and shifted.microsecond % 1000 == 0 else "auto"
+    # Preserve the original offset, including RFC 3339's unknown local offset (-00:00).
+    return shifted.replace(tzinfo=None).isoformat(timespec=timespec) + zone.group()
 
 
 @process_registry_2xx.add_function(spec=read_spec("openeo-processes/2.x/proposals/date_between.json"))
