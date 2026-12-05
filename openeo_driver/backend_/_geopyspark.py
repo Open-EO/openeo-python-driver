@@ -28,6 +28,7 @@ from openeo.util import Rfc3339, TimingLogger, deep_get, dict_no_none, rfc3339
 from openeo.utils.version import ComparableVersion
 
 from openeo_driver.backend import (
+    BatchJobFailedException,
     BatchJobMetadata,
     BatchJobResultMetadata,
     BatchJobs,
@@ -43,6 +44,7 @@ from openeo_driver.datacube import DriverMlModel
 from openeo_driver.errors import FilePathInvalidException, JobNotFinishedException, OpenEOApiException
 from openeo_driver.jobregistry import PARTIAL_JOB_STATUS
 from openeo_driver.users import user_id_b64_encode
+from openeo_driver.util.compat import filter_supported_kwargs
 from openeo_driver.util.geometry import BoundingBox
 from openeo_driver.util.stac import sniff_stac_extension_prefix
 from openeo_driver.views_.batch_jobs import list_job_results_add_basic_links
@@ -60,6 +62,20 @@ def list_job_results(
 
     if job_info.status != JOB_STATUS.FINISHED:
         if not partial:
+            if job_info.status == JOB_STATUS.ERROR:
+                last_error = None
+                try:
+                    for entry in batch_jobs.get_log_entries(
+                        job_id=job_id,
+                        user_id=user_id,
+                        level="error",
+                        **filter_supported_kwargs(batch_jobs.get_log_entries, audience="user"),
+                    ):
+                        last_error = entry
+                except Exception:
+                    # An unavailable log store must not hide the job's terminal failure.
+                    _log.warning(f"Could not retrieve the last error for {job_id=}", exc_info=True)
+                raise BatchJobFailedException(job_id=job_id, log_entry=last_error)
             raise JobNotFinishedException()
         else:
             return _list_job_results_partial(user_id=user_id, job_id=job_id, job_info=job_info, partial=partial)

@@ -33,6 +33,7 @@ from werkzeug.exceptions import HTTPException, NotFound
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from openeo_driver.backend import (
+    BatchJobFailedException,
     BatchJobMetadata,
     ErrorSummary,
     JobListing,
@@ -299,6 +300,15 @@ def register_error_handlers(app: flask.Flask, backend_implementation: OpenEoBack
     """Register error handlers to the app"""
     # Dedicated log channel for unhandled exceptions (unhandled by the view functions internally)
     _log = logging.getLogger(f"{__name__}.error")
+
+    @app.errorhandler(BatchJobFailedException)
+    def handle_batch_job_failed(error: BatchJobFailedException):
+        log_entry = error.log_entry or {
+            "id": FlaskRequestCorrelationIdLogging.get_request_id(),
+            "level": "error",
+            "message": str(error),
+        }
+        return jsonify(log_entry), 424
 
     @app.errorhandler(HTTPException)
     def handle_http_exceptions(error: HTTPException):

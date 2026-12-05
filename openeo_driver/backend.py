@@ -565,6 +565,14 @@ class JobListing:
         return len(self._jobs)
 
 
+class BatchJobFailedException(Exception):
+    """A failed job's result request returns a log entry, not an API error object."""
+
+    def __init__(self, job_id: str, log_entry: Optional[dict] = None):
+        super().__init__(f"Batch job {job_id!r} failed.")
+        self.log_entry = log_entry
+
+
 class BatchJobs(MicroService):
     """
     Base contract/implementation for Batch Jobs "microservice"
