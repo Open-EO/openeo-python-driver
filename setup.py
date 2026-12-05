@@ -17,6 +17,7 @@ version = __version__
 
 tests_require = [
     "pytest",
+    "pytest-timeout",
     "mock",
     "requests-mock",
     "pylint>=2.5.0",
@@ -25,6 +26,8 @@ tests_require = [
     "openeo_udf>=1.0.0rc3; python_version < '3.12'",
     "boto3[s3]>=1.26.17",
     "moto[s3]>=5.0.0",
+    "azure-storage-blob>=12.19.0",
+    "azure-identity>=1.15.0",
     "time-machine>=2.8.0",
     "netCDF4>=1.5.4",
     "re-assert",  # TODO: drop this dependency in favor of dirty-equals
@@ -79,6 +82,7 @@ setup(
     extras_require={
         "dev": tests_require + typing_require,
         "s3": ["boto3[s3]>=1.26.17", "botocore"],
+        "azure": ["azure-storage-blob>=12.19.0", "azure-identity>=1.15.0"],
         "vault": ["hvac>=1.0.2"],
     },
     classifiers=[
