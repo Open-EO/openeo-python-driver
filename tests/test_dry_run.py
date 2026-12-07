@@ -10,7 +10,7 @@ import pytest
 import shapely.geometry
 import dirty_equals
 from openeo.internal.graph_building import PGNode
-from openeo.metadata import SpatialDimension
+from openeo.metadata import SpatialDimension, SpatialDimensionsXY
 from openeo.rest.datacube import DataCube
 from openeo.testing.stac import StacDummyBuilder
 from openeo.utils.version import ComparableVersion
@@ -605,6 +605,34 @@ def test_mask_polygon_and_filter_bbox(dry_run_env, dry_run_tracer, bbox_first):
         "spatial_extent": {"west": -1, "south": -1, "east": 9, "north": 9, "crs": "EPSG:4326"},
         "weak_spatial_extent": {"west": 0.0, "south": 0.0, "east": 8.0, "north": 5.0, "crs": "EPSG:4326"},
     }
+
+
+def _load_collection_in_crs(collection_id: str, epsg: int) -> DataCube:
+    cube = DataCube(PGNode("load_collection", id=collection_id), connection=None)
+    return cube.resample_spatial(resolution=10, projection=epsg)
+
+
+def test_mask_cubes_different_crs_warns(dry_run_env, dry_run_tracer, caplog):
+    """https://github.com/Open-EO/openeo-python-driver/issues/436"""
+    cube = _load_collection_in_crs("S2_FOOBAR", epsg=32631)
+    mask = _load_collection_in_crs("S2_FOOBAR", epsg=3035)
+    pg = cube.mask(mask=mask).flat_graph()
+
+    caplog.set_level(logging.WARNING)
+    evaluate(pg, env=dry_run_env, do_dry_run=False)
+
+    assert "Masking between cubes with different CRS: data cube has CRS EPSG:32631, mask has CRS EPSG:3035" in caplog.text
+
+
+def test_mask_cubes_same_crs_ok(dry_run_env, dry_run_tracer, caplog):
+    cube = _load_collection_in_crs("S2_FOOBAR", epsg=32631)
+    mask = _load_collection_in_crs("S2_FOOBAR", epsg=32631)
+    pg = cube.mask(mask=mask).flat_graph()
+
+    caplog.set_level(logging.WARNING)
+    evaluate(pg, env=dry_run_env, do_dry_run=False)
+
+    assert "different CRS" not in caplog.text
 
 
 def test_aggregate_spatial_only(dry_run_env, dry_run_tracer):
@@ -2830,18 +2858,18 @@ def test_resample_cube_spatial_from_resampled_target(dry_run_env, dry_run_tracer
     """
     target = DataCube.load_collection("SENTINEL1_GRD", connection=None)
     target = target.resample_spatial(resolution=(3, 5), projection=32631)
-    assert target.metadata.spatial_dimensions == [
-        SpatialDimension(name="x", extent=[None, None], crs=32631, step=3),
-        SpatialDimension(name="y", extent=[None, None], crs=32631, step=5),
-    ]
+    assert target.metadata.spatial_dimensions == SpatialDimensionsXY(
+        x=SpatialDimension(name="x", extent=[None, None], crs=32631, step=3),
+        y=SpatialDimension(name="y", extent=[None, None], crs=32631, step=5),
+    )
 
     cube = DataCube.load_collection("S2_FOOBAR", connection=None)
     assert cube.metadata is None
     cube = cube.resample_cube_spatial(target=target)
-    assert cube.metadata.spatial_dimensions == [
-        SpatialDimension(name="x", extent=[None, None], crs=32631, step=3),
-        SpatialDimension(name="y", extent=[None, None], crs=32631, step=5),
-    ]
+    assert cube.metadata.spatial_dimensions == SpatialDimensionsXY(
+        x=SpatialDimension(name="x", extent=[None, None], crs=32631, step=3),
+        y=SpatialDimension(name="y", extent=[None, None], crs=32631, step=5),
+    )
 
     pg = cube.flat_graph()
     _ = evaluate(pg, env=dry_run_env, do_dry_run=False)

@@ -23,6 +23,7 @@ and start a new "In Progress" section above it.
 
 ## In progress: 0.142.0
 
+- Add `openeo_driver.integrations.azure.asset_urls.AzureBlobSasAssetUrls`, an `asset_url` implementation that gives batch job result assets stored in Azure Blob Storage direct, read-only SAS URLs (user delegation SAS with credentials from the environment, e.g. AKS workload identity, or signed with a storage account key), so clients download them from Azure instead of through the web app. Requires the new `azure` extra. ([openeo-geopyspark-driver#1975](https://github.com/Open-EO/openeo-geopyspark-driver/pull/1975))
 - Support non-standard `audience` query parameter on `GET /jobs/{job_id}/logs` (e.g. `all` to include developer-only logs), passed to `BatchJobs.get_log_entries` ([openeo-geotrellis-extensions#872](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/872))
 - Add `resample_cube_temporal` process (`DriverDataCube.resample_cube_temporal`, dry-run support, validation of `dimension`/`valid_within`)
 - Require at least Python 3.11 (drop support for Python 3.8, 3.9 and 3.10 [#370](https://github.com/Open-EO/openeo-python-driver/issues/370))
@@ -39,6 +40,8 @@ and start a new "In Progress" section above it.
 - `load_stac` with STAC metadata where "bands" dimension is erroneously missing: "bands" dimension will still be forced in dry run if "bands" argument is given to `load_stac` ([Open-EO/openeo-geopyspark-driver#1907](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1907))
 - Improve compatibility (address failing unit tests) with Python 3.12, 3.13 and 3.14 ([#541](https://github.com/Open-EO/openeo-python-driver/issues/541))
 - `export_workspace`: support not merging `derived_from` links into a STAC Collection. ([Open-EO/openeo-geopyspark-driver#1922](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1922))
+- Require `openeo-python-client>=0.55.0` for `CubeMetadata.has_spatial_dimensions`.
+- `export_workspace`: speed up merging `derived_from` links into a large existing STAC Collection.
 - Add an opt-in `ElasticJobRegistryV2` client for the EJR `/v2/jobs` API, with dedicated user/active/cleanup listings, structured `next_page` continuations encoded in cursor links, and ETag-based conditional updates and deletions, alongside the unchanged legacy client. The legacy v1 API stays the default: opt in to v2 through the `ejr_api_version="v2"` backend config setting, the `api_version` argument of the new `build_elastic_job_registry()` factory, or the `OPENEO_EJR_API_VERSION=v2` env var for the `jobregistry` CLI.
 - Reject a zero page size instead of treating it as an unbounded jobs-v2 listing.
 - EJR client: support Azure workload identity (federated credentials) instead of a client secret. Set `OPENEO_EJR_AZURE_CLIENT_ID` (the caller's app registration) and `OPENEO_EJR_AZURE_SCOPE` (e.g. `api://<registry-app-id>/.default`); `get_ejr_credentials_from_env()` then exchanges the pod's projected service account token (`AZURE_FEDERATED_TOKEN_FILE`, `AZURE_TENANT_ID`, injected by the workload identity webhook) for an Entra ID access token with that scope.
