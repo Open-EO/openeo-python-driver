@@ -969,7 +969,11 @@ class CliApp:
         cli_list_user.add_argument("--backend-id", help="Backend id to filter on.")
         cli_list_user.add_argument("user_id", help="User id to filter on.")
         cli_list_user.add_argument("--limit", type=int, default=None, help="Page size of job listing")
-        cli_list_user.add_argument("--page", default=0)
+        cli_list_user.add_argument("--page", help="Page number, requires --limit (EJR API v1 only).")
+        cli_list_user.add_argument(
+            "--cursor",
+            help="Cursor of the page to list, as printed by a previous listing. Requires --limit (EJR API v2 only).",
+        )
         cli_list_user.set_defaults(func=self.list_user_jobs)
 
         cli_create = subparsers.add_parser("create", help="Create a new job.")
@@ -1067,9 +1071,18 @@ class CliApp:
     def list_user_jobs(self, args: argparse.Namespace):
         user_id = args.user_id
         ejr = self._get_job_registry(cli_args=args)
+        pagination_param = ejr.PAGINATION_URL_PARAM
+        # Each EJR API version supports only one of these pagination options (named like its URL parameter).
+        options = {"page": args.page, "cursor": args.cursor}
+        value = options.pop(pagination_param)
+        for name, unsupported in options.items():
+            if unsupported is not None:
+                raise ValueError(f"--{name} is not supported by this EJR API version, use --{pagination_param}.")
         request_parameters = {}
-        if args.page:
-            request_parameters[ElasticJobRegistry.PAGINATION_URL_PARAM] = str(args.page)
+        if value is not None:
+            if not args.limit:
+                raise ValueError(f"--{pagination_param} requires --limit.")
+            request_parameters[pagination_param] = value
         jobs = ejr.list_user_jobs(
             user_id=user_id,
             # TODO: option to return more fields?
@@ -1079,7 +1092,12 @@ class CliApp:
         )
         print(f"Found {len(jobs)} jobs for user {user_id!r}:")
         if isinstance(jobs, JobListing):
-            pprint.pp(jobs.to_response_dict(build_url=lambda d: "/jobs?" + urllib.parse.urlencode(d)))
+            response = jobs.to_response_dict(build_url=lambda d: "/jobs?" + urllib.parse.urlencode(d))
+            pprint.pp(response)
+            for link in response["links"]:
+                # Show the decoded value, ready to be used as command line argument.
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(link["href"]).query)
+                print(f"Next page: --limit {args.limit} --{pagination_param} {shlex.quote(query[pagination_param][0])}")
         elif isinstance(jobs, list):
             pprint.pp(jobs)
         else:
