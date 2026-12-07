@@ -379,6 +379,13 @@ class ElasticJobRegistry(JobRegistryInterface):
         assert self._backend_id
         return self._backend_id
 
+    def _jobs_path(self, job_id: Optional[str] = None) -> str:
+        """Path of the jobs collection, or of a single job (with URL-encoded job id)."""
+        path = "/jobs"
+        if job_id is not None:
+            path += f"/{urllib.parse.quote(job_id, safe='')}"
+        return path
+
     def setup_auth_oidc_client_credentials(
         self, credentials: Union[ClientCredentials, WorkloadIdentityCredentials]
     ) -> None:
@@ -514,7 +521,7 @@ class ElasticJobRegistry(JobRegistryInterface):
         }
         with ExtraLoggingFilter.with_extra_logging(job_id=job_id):
             self._log.info(f"EJR creating {job_id=} {created=}")
-            result = self._do_request("POST", "/jobs", json=job_data, expected_status=201)
+            result = self._do_request("POST", self._jobs_path(), json=job_data, expected_status=201)
             return result
 
     def _preserialize(self, data: dict) -> str:

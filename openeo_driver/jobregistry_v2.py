@@ -2,14 +2,12 @@
 
 import datetime
 import json
-import urllib.parse
 from typing import Dict, List, Optional, Tuple, Union
 
 import requests
 from openeo.util import TimingLogger, rfc3339, url_join
 
 from openeo_driver.backend import JobListing
-from openeo_driver.constants import JOB_STATUS
 from openeo_driver.errors import JobNotFoundException, OpenEOApiException
 from openeo_driver.jobregistry import (
     ElasticJobRegistry,
@@ -39,43 +37,7 @@ class ElasticJobRegistryV2(ElasticJobRegistry):
     _PRECONDITION_FAILED_ATTEMPTS = 3
 
     def _jobs_path(self, job_id: Optional[str] = None) -> str:
-        path = "/v2/jobs"
-        if job_id is not None:
-            path += f"/{urllib.parse.quote(job_id, safe='')}"
-        return path
-
-    def create_job(
-        self,
-        *,
-        process: dict,
-        user_id: str,
-        job_id: Optional[str] = None,
-        title: Optional[str] = None,
-        description: Optional[str] = None,
-        parent_id: Optional[str] = None,
-        api_version: Optional[str] = None,
-        job_options: Optional[dict] = None,
-    ) -> JobDict:
-        job_id = job_id or self.generate_job_id()
-        created = rfc3339.now_utc()
-        data = {
-            "job_id": job_id,
-            "backend_id": self.backend_id,
-            "user_id": user_id,
-            "process": self._preserialize(process) if self._preserialize_process else process,
-            "title": title,
-            "description": description,
-            "status": JOB_STATUS.CREATED,
-            "created": created,
-            "updated": created,
-            "job_options": job_options,
-            "parent_id": parent_id,
-            "application_id": None,
-            "api_version": api_version,
-        }
-        with ExtraLoggingFilter.with_extra_logging(job_id=job_id):
-            self._log.info(f"EJR creating {job_id=} {created=}")
-            return self._do_request("POST", self._jobs_path(), json=data, expected_status=201)
+        return "/v2" + super()._jobs_path(job_id)
 
     def _get_job(self, job_id: str, *, user_id: Optional[str] = None, fields: Optional[List[str]] = None) -> JobDict:
         job, _ = self._read_job(job_id, user_id=user_id)
