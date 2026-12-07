@@ -697,9 +697,8 @@ def test_each_update_reads_current_etag(requests_mock, ejr):
 
 class TestApiVersionSelection:
     def test_default_is_v1(self):
-        from openeo_driver.jobregistry import build_elastic_job_registry, get_elastic_job_registry_class
+        from openeo_driver.jobregistry import build_elastic_job_registry
 
-        assert get_elastic_job_registry_class() is ElasticJobRegistry
         registry = build_elastic_job_registry(api_url=API, backend_id="unittests")
         assert type(registry) is ElasticJobRegistry
 

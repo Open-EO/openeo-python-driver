@@ -867,27 +867,6 @@ class ElasticJobRegistry(JobRegistryInterface):
 EJR_API_VERSIONS = ("v1", "v2")
 
 
-def get_elastic_job_registry_class(api_version: Optional[str] = None) -> typing.Type[ElasticJobRegistry]:
-    """
-    Get the EJR client class for the given EJR API version.
-
-    :param api_version: "v1" (legacy EJR API) or "v2" (opt-in jobs-v2 API).
-        When not specified, the `ejr_api_version` backend config setting is used,
-        which defaults to "v1".
-    """
-    if api_version is None:
-        api_version = get_backend_config().ejr_api_version
-    if api_version == "v1":
-        return ElasticJobRegistry
-    elif api_version == "v2":
-        # Local import to avoid circular import (jobregistry_v2 builds on this module)
-        from openeo_driver.jobregistry_v2 import ElasticJobRegistryV2
-
-        return ElasticJobRegistryV2
-    else:
-        raise ValueError(f"Unsupported EJR API version {api_version!r}, expected one of {EJR_API_VERSIONS}")
-
-
 def build_elastic_job_registry(
     api_url: str,
     backend_id: Optional[str] = None,
@@ -896,13 +875,25 @@ def build_elastic_job_registry(
     **kwargs,
 ) -> ElasticJobRegistry:
     """
-    Build an EJR client, using the legacy v1 API unless v2 is explicitly opted in
-    (through `api_version` or the `ejr_api_version` backend config setting).
+    Build an EJR client, using the legacy v1 API unless v2 is explicitly opted in.
 
-    Additional keyword arguments are passed to the `ElasticJobRegistry` constructor.
+    :param api_version: "v1" (legacy EJR API) or "v2" (opt-in jobs-v2 API).
+        When not specified, the `ejr_api_version` backend config setting is used,
+        which defaults to "v1".
+
+    Additional keyword arguments are passed to the client constructor.
     """
-    cls = get_elastic_job_registry_class(api_version=api_version)
-    return cls(api_url=api_url, backend_id=backend_id, **kwargs)
+    if api_version is None:
+        api_version = get_backend_config().ejr_api_version
+    if api_version == "v1":
+        return ElasticJobRegistry(api_url=api_url, backend_id=backend_id, **kwargs)
+    elif api_version == "v2":
+        # Local import to avoid circular import (jobregistry_v2 builds on this module)
+        from openeo_driver.jobregistry_v2 import ElasticJobRegistryV2
+
+        return ElasticJobRegistryV2(api_url=api_url, backend_id=backend_id, **kwargs)
+    else:
+        raise ValueError(f"Unsupported EJR API version {api_version!r}, expected one of {EJR_API_VERSIONS}")
 
 
 class CliApp:
