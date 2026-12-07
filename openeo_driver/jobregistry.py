@@ -578,7 +578,7 @@ class ElasticJobRegistry(JobRegistryInterface):
         with ExtraLoggingFilter.with_extra_logging(job_id=job_id, user_id=user_id):
             try:
                 self._get_job(job_id=job_id, user_id=user_id, fields=["job_id"])  # assert own job
-                self._do_request(method="DELETE", path=f"/jobs/{job_id}", log_response_errors=False)
+                self._do_request(method="DELETE", path=self._jobs_path(job_id), log_response_errors=False)
                 self._log.info(f"EJR deleted {job_id=}")
             except EjrApiResponseError as e:
                 if e.status_code == 404:
@@ -641,7 +641,7 @@ class ElasticJobRegistry(JobRegistryInterface):
         """Generic update method"""
         with ExtraLoggingFilter.with_extra_logging(job_id=job_id):
             self._log.info(f"EJR update {job_id=} {data=}")
-            return self._do_request("PATCH", f"/jobs/{job_id}", json=data)
+            return self._do_request("PATCH", self._jobs_path(job_id), json=data)
 
     def set_dependencies(
         self, job_id: str, *, user_id: Optional[str] = None, dependencies: List[Dict[str, str]]
@@ -679,7 +679,7 @@ class ElasticJobRegistry(JobRegistryInterface):
             "_source": list(fields),
         }
         self._log.debug(f"Doing search with query {json.dumps(body)}")
-        return self._do_request("POST", "/jobs/search", json=body, retry=True)
+        return self._do_request("POST", self._jobs_path() + "/search", json=body, retry=True)
 
     def _search_paginated(
         self,
@@ -703,7 +703,7 @@ class ElasticJobRegistry(JobRegistryInterface):
             "_source": list(fields),
         }
         self._log.debug(f"Doing search with query {json.dumps(body)} and {params=}")
-        response = self._do_request("POST", "/jobs/search/paginated", params=params, json=body, retry=True)
+        response = self._do_request("POST", self._jobs_path() + "/search/paginated", params=params, json=body, retry=True)
         # Response structure:
         #   {
         #       "jobs": [list of job docs],
