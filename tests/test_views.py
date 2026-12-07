@@ -3419,6 +3419,29 @@ class TestBatchJobs:
                 404, "JobAssetNotFound"
             )
 
+    def test_download_job_result_assets_sharing_file_local_path(self, api110, tmp_path):
+        job_id = "07024ee9-7847-4b8a-b260-6c879a2b3cdc"
+        output_dir = tmp_path / job_id
+        output_dir.mkdir()
+        (output_dir / "B04.tif").write_bytes(b"B04 data")
+        asset = {
+            "href": str(output_dir / "B04.tif"),
+            "output_dir": str(output_dir),
+            "file:local_path": "B04.tif",
+            "roles": ["data"],
+        }
+
+        with self._fresh_job_registry():
+            dummy_backend.DummyBatchJobs._update_status(job_id=job_id, user_id=TEST_USER, status="finished")
+            dummy_backend.DummyBatchJobs.set_result_metadata(
+                job_id=job_id,
+                user_id=TEST_USER,
+                metadata=BatchJobResultMetadata(assets={"B04.tif": asset, "B04.tif_0": dict(asset)}),
+            )
+
+            resp = api110.get(f"/jobs/{job_id}/results/assets/B04.tif", headers=self.AUTH_HEADER)
+            assert resp.assert_status_code(200).data == b"B04 data"
+
     @pytest.mark.parametrize("stac11", [False, True])
     def test_get_job_results_missing_file_local_path(self, api110, stac11):
         job_id = "07024ee9-7847-4b8a-b260-6c879a2b3cdc"

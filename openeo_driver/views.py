@@ -1049,8 +1049,6 @@ def register_views_batch_jobs(
             for asset in assets
             if not asset.get(BatchJobs.ASSET_PUBLIC_HREF) and asset.get(BatchJobs.ASSET_LOCAL_PATH) == filename
         ]
-        if len(matching_assets) > 1:
-            raise OpenEOApiException("multiple assets with filename {n!r}".format(n=filename))
         result: Optional[dict] = matching_assets[0] if matching_assets else None
 
         if result is None and not result_metadata.items:

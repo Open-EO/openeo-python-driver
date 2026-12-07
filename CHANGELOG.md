@@ -42,7 +42,7 @@ and start a new "In Progress" section above it.
 - `export_workspace`: support not merging `derived_from` links into a STAC Collection. ([Open-EO/openeo-geopyspark-driver#1922](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1922))
 - Require `openeo-python-client>=0.55.0` for `CubeMetadata.has_spatial_dimensions`.
 - `export_workspace`: speed up merging `derived_from` links into a large existing STAC Collection.
-- Breaking change: batch job result assets (as returned by `BatchJobs.get_result_metadata`/`get_result_assets`) must now specify their path relative to the job's results with a `file:local_path` property (`BatchJobs.ASSET_LOCAL_PATH`), unless they have a public href. This path (instead of the asset key) is now used for asset download URLs and is exposed on the assets of the batch job results. Asset keys are no longer assumed to be file names. ([Open-EO/openeo-geopyspark-driver#1528](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1528))
+- Breaking change: batch job result assets (as returned by `BatchJobs.get_result_metadata`/`get_result_assets`) must now specify their path relative to the job's results with a `file:local_path` property (`BatchJobs.ASSET_LOCAL_PATH`), unless they have a public href. This path (instead of the asset key) is now used for asset download URLs and is exposed on the assets of the batch job results. Asset keys are no longer assumed to be file names. If multiple assets share the requested `file:local_path`, the first one is served. ([Open-EO/openeo-geopyspark-driver#1528](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1528))
 
 
 ## 0.141.0
