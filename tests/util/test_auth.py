@@ -13,7 +13,7 @@ from openeo.rest.auth.oidc import OidcException
 from openeo_driver.util.auth import (
     ClientCredentials,
     ClientCredentialsAccessTokenHelper,
-    WorkloadIdentityCredentials,
+    ClientAssertionCredentials,
 )
 
 
@@ -180,23 +180,22 @@ class TestClientCredentialsAccessTokenHelper:
         )
 
 
-class TestWorkloadIdentityAccessTokenHelper:
+class TestClientAssertionAccessTokenHelper:
     TOKEN_URL = "https://login.test/tenant-1/oauth2/v2.0/token"
 
     @pytest.fixture
     def token_file(self, tmp_path):
-        path = tmp_path / "azure-identity-token"
+        path = tmp_path / "assertion-token"
         path.write_text("service-account-token-1\n")
         return path
 
     @pytest.fixture
-    def credentials(self, token_file) -> WorkloadIdentityCredentials:
-        return WorkloadIdentityCredentials(
-            tenant_id="tenant-1",
+    def credentials(self, token_file) -> ClientAssertionCredentials:
+        return ClientAssertionCredentials(
+            token_url=self.TOKEN_URL,
             client_id="caller-app",
             scope="api://registry/.default",
-            token_file=str(token_file),
-            authority_host="https://login.test/",
+            assertion_file=str(token_file),
         )
 
     @pytest.fixture
@@ -223,24 +222,13 @@ class TestWorkloadIdentityAccessTokenHelper:
             "client_assertion": ["service-account-token-1"],
         }
 
-    def test_default_authority_host(self, token_file, requests_mock):
-        credentials = WorkloadIdentityCredentials(
-            tenant_id="tenant-1", client_id="caller-app", scope="api://registry/.default", token_file=str(token_file)
-        )
-        endpoint = requests_mock.post(
-            "https://login.microsoftonline.com/tenant-1/oauth2/v2.0/token",
-            json={"token_type": "Bearer", "access_token": "access-token", "expires_in": 3600},
-        )
-        assert ClientCredentialsAccessTokenHelper(credentials=credentials).get_access_token() == "access-token"
-        assert endpoint.call_count == 1
-
     def test_caching_and_token_file_rotation(self, credentials, token_file, token_endpoint):
         helper = ClientCredentialsAccessTokenHelper(credentials=credentials)
         assert helper.get_access_token() == "access-token-1"
         assert helper.get_access_token() == "access-token-1"
         assert token_endpoint.call_count == 1
 
-        # The kubelet rotates the projected service account token: the new one must be used.
+        # The assertion file is rotated: the new content must be used.
         token_file.write_text("service-account-token-2")
         helper.invalidate_cache()
         assert helper.get_access_token() == "access-token-2"
@@ -264,11 +252,11 @@ class TestWorkloadIdentityAccessTokenHelper:
             status_code=401,
             json={
                 "error": "invalid_client",
-                "error_description": "AADSTS70025: The client has no configured federated identity credentials.\r\nTrace ID: x",
+                "error_description": "The client assertion is not trusted.\r\nTrace ID: x",
             },
         )
         helper = ClientCredentialsAccessTokenHelper(credentials=credentials)
-        with pytest.raises(OidcException, match="caller-app.*invalid_client: AADSTS70025") as exc_info:
+        with pytest.raises(OidcException, match="caller-app.*invalid_client: The client assertion") as exc_info:
             helper.get_access_token()
         assert "service-account-token" not in str(exc_info.value)
         assert "Trace ID" not in str(exc_info.value)

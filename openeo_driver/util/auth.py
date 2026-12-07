@@ -67,41 +67,35 @@ class ClientCredentials(NamedTuple):
             raise ValueError(f"Failed parsing {cls.__name__} from credentials string")
 
 
-class WorkloadIdentityCredentials(NamedTuple):
+class ClientAssertionCredentials(NamedTuple):
     """
-    Azure workload identity (federated credentials) for the OAuth client credentials flow:
-    the pod's projected Kubernetes service account token is exchanged for an Entra ID access token
-    of an app registration, so no client secret has to be stored or rotated.
+    Necessary bits for doing the OAuth client credentials flow with a JWT client assertion (RFC 7523)
+    instead of a client secret.
 
-    The Azure workload identity webhook provides the tenant ID, token file and authority host
-    (`AZURE_TENANT_ID`, `AZURE_FEDERATED_TOKEN_FILE`, `AZURE_AUTHORITY_HOST`).
-    `client_id` is the app registration of the caller (which must have a federated credential
-    for the pod's service account) and `scope` is the target API's scope, e.g. `api://<app-id>/.default`.
+    The assertion is a JWT issued by a party that the authorization server trusts for this client
+    (e.g. a projected Kubernetes service account token in a "workload identity federation" setup),
+    so no client secret has to be stored or rotated.
     """
 
-    tenant_id: str
+    token_url: str
     client_id: str
     scope: str
-    token_file: str
-    authority_host: str = "https://login.microsoftonline.com/"
-
-    @property
-    def token_url(self) -> str:
-        return f"{self.authority_host.rstrip('/')}/{self.tenant_id}/oauth2/v2.0/token"
+    # Path of the file containing the JWT assertion
+    assertion_file: str
 
 
-class _WorkloadIdentityAuthenticator:
-    """Get access tokens with `WorkloadIdentityCredentials` (OAuth client credentials with a client assertion)."""
+class _ClientAssertionAuthenticator:
+    """Get access tokens with `ClientAssertionCredentials`."""
 
     _REQUEST_TIMEOUT = 20
 
-    def __init__(self, credentials: WorkloadIdentityCredentials, session: Optional[requests.Session] = None):
+    def __init__(self, credentials: ClientAssertionCredentials, session: Optional[requests.Session] = None):
         self._credentials = credentials
         self._session = session or requests.Session()
 
     def get_tokens(self) -> AccessTokenResult:
-        # Read the assertion for every token request: the kubelet rotates the projected token.
-        with open(self._credentials.token_file) as f:
+        # Read the assertion for every token request: it is typically short-lived and rotated.
+        with open(self._credentials.assertion_file) as f:
             assertion = f.read().strip()
         resp = self._session.post(
             self._credentials.token_url,
@@ -152,13 +146,13 @@ class ClientCredentialsAccessTokenHelper:
     def __init__(
         self,
         *,
-        credentials: Union[ClientCredentials, WorkloadIdentityCredentials, None] = None,
+        credentials: Union[ClientCredentials, ClientAssertionCredentials, None] = None,
         session: Optional[requests.Session] = None,
         default_ttl: float = 5 * 60,
         expiration_buffer: float = 300,
     ):
         self._session = session
-        self._authenticator: Union[OidcClientCredentialsAuthenticator, _WorkloadIdentityAuthenticator, None] = None
+        self._authenticator: Union[OidcClientCredentialsAuthenticator, _ClientAssertionAuthenticator, None] = None
         self._cache = _AccessTokenCache("", 0)
         self._default_ttl = default_ttl
         self._expiration_buffer = expiration_buffer
@@ -166,16 +160,16 @@ class ClientCredentialsAccessTokenHelper:
         if credentials:
             self.setup_credentials(credentials)
 
-    def setup_credentials(self, credentials: Union[ClientCredentials, WorkloadIdentityCredentials]) -> None:
+    def setup_credentials(self, credentials: Union[ClientCredentials, ClientAssertionCredentials]) -> None:
         """
         Set up an authenticator (that allows to fetch access tokens):
         an `OidcClientCredentialsAuthenticator` for client credentials with OIDC issuer configuration,
-        or a client assertion based one for Azure workload identity.
+        or a client assertion based one for `ClientAssertionCredentials`.
         """
         # TODO: eliminate need for this separate `setup` and just do it always from `__init__`?
         self._cache = _AccessTokenCache("", 0)
-        if isinstance(credentials, WorkloadIdentityCredentials):
-            self._authenticator = _WorkloadIdentityAuthenticator(credentials=credentials, session=self._session)
+        if isinstance(credentials, ClientAssertionCredentials):
+            self._authenticator = _ClientAssertionAuthenticator(credentials=credentials, session=self._session)
             return
         # _log.debug(f"Setting up {self.__class__.__name__} with {credentials!r}")
         oidc_provider = OidcProviderInfo(

@@ -32,7 +32,7 @@ from openeo_driver.testing import (
     caplog_with_custom_formatter,
     config_overrides,
 )
-from openeo_driver.util.auth import ClientCredentials, WorkloadIdentityCredentials
+from openeo_driver.util.auth import ClientCredentials, ClientAssertionCredentials
 from openeo_driver.util.logging import ExtraLoggingFilter
 
 DUMMY_PROCESS = {
@@ -102,19 +102,18 @@ WORKLOAD_IDENTITY_ENV = {
 
 def test_get_ejr_credentials_from_env_workload_identity():
     creds = get_ejr_credentials_from_env(WORKLOAD_IDENTITY_ENV)
-    assert creds == WorkloadIdentityCredentials(
-        tenant_id="tenant-1",
+    assert creds == ClientAssertionCredentials(
+        token_url="https://login.test/tenant-1/oauth2/v2.0/token",
         client_id="caller-app",
         scope="api://registry/.default",
-        token_file="/var/run/secrets/azure/tokens/azure-identity-token",
-        authority_host="https://login.test/",
+        assertion_file="/var/run/secrets/azure/tokens/azure-identity-token",
     )
 
 
 def test_get_ejr_credentials_from_env_workload_identity_default_authority():
     env = {k: v for k, v in WORKLOAD_IDENTITY_ENV.items() if k != "AZURE_AUTHORITY_HOST"}
     creds = get_ejr_credentials_from_env(env)
-    assert creds.authority_host == "https://login.microsoftonline.com/"
+    assert creds.token_url == "https://login.microsoftonline.com/tenant-1/oauth2/v2.0/token"
 
 
 def test_get_ejr_credentials_from_env_workload_identity_precedence():
@@ -124,14 +123,14 @@ def test_get_ejr_credentials_from_env_workload_identity_precedence():
         OPENEO_EJR_OIDC_CLIENT_ID="c-9876",
         OPENEO_EJR_OIDC_CLIENT_SECRET="!@#$%%",
     )
-    assert isinstance(get_ejr_credentials_from_env(env), WorkloadIdentityCredentials)
+    assert isinstance(get_ejr_credentials_from_env(env), ClientAssertionCredentials)
 
 
 def test_get_ejr_credentials_from_env_strictness_workload_identity():
     env = {k: v for k, v in WORKLOAD_IDENTITY_ENV.items() if k not in {"OPENEO_EJR_AZURE_SCOPE", "AZURE_TENANT_ID"}}
     with pytest.raises(
         EjrError,
-        match=r"Failed building WorkloadIdentityCredentials from env: missing \['OPENEO_EJR_AZURE_SCOPE', 'AZURE_TENANT_ID'\]",
+        match=r"Failed building ClientAssertionCredentials from env: missing \['OPENEO_EJR_AZURE_SCOPE', 'AZURE_TENANT_ID'\]",
     ):
         _ = get_ejr_credentials_from_env(env)
     assert get_ejr_credentials_from_env(env, strict=False) is None
