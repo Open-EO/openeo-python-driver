@@ -1,3 +1,5 @@
+from unittest import mock
+
 import pytest
 
 from openeo_driver.testing import ApiTester
@@ -124,3 +126,41 @@ def test_validation_load_collection_spatial_extent_lenient_epsg4326_default_boun
     res = api100.validation(pg)
     errors = res.json["errors"]
     assert all(error["code"] != "ProcessParameterInvalid" for error in errors)
+
+
+def test_validation_does_not_run_udf_in_apply_dimension_on_vector_cube(api100, backend_implementation, monkeypatch):
+    """Validation does a dry run, which should not execute the UDF (apply_dimension on a vector cube)."""
+    run_udf = mock.Mock(side_effect=AssertionError("UDF should not be executed during validation"))
+    monkeypatch.setattr(backend_implementation.processing, "run_udf", run_udf)
+
+    udf = "def process_vector_cube(udf_data): pass"
+    pg = {
+        "loadgeojson": {
+            "process_id": "load_geojson",
+            "arguments": {"data": {"type": "Polygon", "coordinates": [[[0, 0], [4, 0], [4, 4], [0, 0]]]}},
+        },
+        "applydimension": {
+            "process_id": "apply_dimension",
+            "arguments": {
+                "data": {"from_node": "loadgeojson"},
+                "dimension": "geometry",
+                "process": {
+                    "process_graph": {
+                        "runudf1": {
+                            "process_id": "run_udf",
+                            "arguments": {"data": {"from_parameter": "data"}, "udf": udf, "runtime": "Python"},
+                            "result": True,
+                        }
+                    }
+                },
+            },
+        },
+        "saveresult": {
+            "process_id": "save_result",
+            "arguments": {"data": {"from_node": "applydimension"}, "format": "GeoJSON"},
+            "result": True,
+        },
+    }
+    res = api100.validation(pg)
+    assert res.json == {"errors": []}
+    run_udf.assert_not_called()
