@@ -4,10 +4,12 @@ import datetime
 import json
 from typing import Dict, List, Optional, Tuple, Union
 
+import reretry
 import requests
 from openeo.util import TimingLogger, rfc3339, url_join
 
 from openeo_driver.backend import JobListing
+from openeo_driver.config import get_backend_config
 from openeo_driver.errors import JobNotFoundException, OpenEOApiException
 from openeo_driver.jobregistry import (
     ElasticJobRegistry,
@@ -74,7 +76,16 @@ class ElasticJobRegistryV2(ElasticJobRegistry):
                     self._as_curl(method=method, url=url, data=data, headers=headers),
                 )
             try:
-                response = do_request()
+                if method == "GET":
+                    # Only retry reads: a repeated write could have been applied already.
+                    response = reretry.retry_call(
+                        do_request,
+                        exceptions=requests.exceptions.RequestException,
+                        logger=self._log,
+                        **get_backend_config().ejr_retry_settings,
+                    )
+                else:
+                    response = do_request()
                 if response.status_code == 401:
                     self._log.warning("EJR request got 401; invalidating token cache and retrying with fresh token")
                     self._access_token_helper.invalidate_cache()

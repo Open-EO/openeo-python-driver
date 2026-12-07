@@ -505,10 +505,25 @@ def test_listing_connection_retry(requests_mock, ejr):
     assert search.call_count == 2
 
 
+def test_get_job_connection_retry(requests_mock, ejr):
+    get = requests_mock.get(
+        JOBS + "/j-123",
+        [
+            {"exc": requests.exceptions.ConnectTimeout},
+            {"json": JOB, "headers": {"ETag": ETAG}},
+        ],
+    )
+    with config_overrides(ejr_retry_settings={"tries": 2}), mock.patch("time.sleep"):
+        assert ejr.get_job("j-123") == JOB
+    assert get.call_count == 2
+
+
 def test_connection_error(requests_mock, ejr):
-    requests_mock.get(JOBS + "/j-123", exc=requests.ConnectionError("Connection aborted"))
-    with pytest.raises(EjrApiError, match="Failed to do EJR API request"):
-        ejr.get_job("j-123")
+    get = requests_mock.get(JOBS + "/j-123", exc=requests.ConnectionError("Connection aborted"))
+    with config_overrides(ejr_retry_settings={"tries": 3}), mock.patch("time.sleep"):
+        with pytest.raises(EjrApiError, match="Failed to do EJR API request"):
+            ejr.get_job("j-123")
+    assert get.call_count == 3
 
 
 def test_health_uses_shared_endpoint(requests_mock, ejr):
