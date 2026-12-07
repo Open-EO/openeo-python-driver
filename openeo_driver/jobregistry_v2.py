@@ -276,9 +276,9 @@ class ElasticJobRegistryV2(ElasticJobRegistry):
     ) -> List[JobDict]:
         parameters = {"require_application_id": require_application_id}
         if max_age is not None:
-            parameters["max_age"] = max_age
+            parameters["max_age"] = float(max_age)
         if max_updated_ago is not None:
-            parameters["max_updated_ago"] = max_updated_ago
+            parameters["max_updated_ago"] = float(max_updated_ago)
         if infra_id is not None:
             parameters["infra_id"] = infra_id
         return self._collect_jobs("active", parameters, fields=fields)
