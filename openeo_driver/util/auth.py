@@ -111,7 +111,9 @@ class _ClientAssertionAuthenticator:
         if resp.status_code != 200:
             try:
                 data = resp.json()
-                detail = f"{data.get('error')}: {(data.get('error_description') or '').splitlines()[0]}"
+                error = data.get("error") or f"status {resp.status_code}"
+                description = (data.get("error_description") or "").splitlines()
+                detail = f"{error}: {description[0]}" if description else error
             except Exception:
                 detail = f"status {resp.status_code}"
             raise OidcException(f"Failed to get access token for client {self._credentials.client_id!r}: {detail}")
