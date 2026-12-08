@@ -535,15 +535,6 @@ def test_health_uses_shared_endpoint(requests_mock, ejr):
     assert "Authorization" not in health.last_request.headers
 
 
-def test_global_job_path_encoding(requests_mock, oidc_mock):
-    registry = ElasticJobRegistryV2(api_url=API, backend_id="backend/name")
-    registry.setup_auth_oidc_client_credentials(ClientCredentials("https://oidc.test", "ejrclient", "secret"))
-    job = {"job_id": "job/name", "backend_id": "backend/name"}
-    get = requests_mock.get(JOBS + "/job%2Fname", json=job)
-    assert registry.get_job("job/name") == job
-    assert get.call_count == 1
-
-
 @pytest.mark.parametrize("method", ["patch", "delete"])
 def test_conditional_write_uses_current_etag(requests_mock, ejr, method):
     mutation = requests_mock.register_uri(

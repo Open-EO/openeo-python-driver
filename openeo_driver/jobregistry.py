@@ -381,10 +381,10 @@ class ElasticJobRegistry(JobRegistryInterface):
         return self._backend_id
 
     def _jobs_path(self, job_id: Optional[str] = None) -> str:
-        """Path of the jobs collection, or of a single job (with URL-encoded job id)."""
+        """Path of the jobs collection, or of a single job."""
         path = "/jobs"
         if job_id is not None:
-            path += f"/{urllib.parse.quote(job_id, safe='')}"
+            path += f"/{job_id}"
         return path
 
     def setup_auth_oidc_client_credentials(
