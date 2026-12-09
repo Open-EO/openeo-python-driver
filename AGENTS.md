@@ -17,7 +17,38 @@ please follow the guidance below.
   first section (usually marked with `In progress`),
   per the existing [Keep a Changelog](https://keepachangelog.com)
   format used in that file.
-  Append new entries at the *bottom* of the section, not the top.
+  - Append new entries at the *bottom* of the section, not the top.
+  - Keep entries concise. Avoid going into technical detail.
+    Instead, prefer linking to related GitHub issue(s).
+
+## Relation with other projects
+
+The openeo-python-driver project has a direct relationship with some other openEO projects,
+which should be taken into account when designing and implementing changes:
+
+- [openeo-python-client](https://github.com/Open-EO/openeo-python-client),
+  the official Python client for the openEO API.
+  First, this client library is used by end users to interact with openEO backends,
+  often powered by openeo-python-driver in some way.
+  Second, various utilities from the client library are directly
+  (re)used in openeo-python-driver.
+- [openeo-geopyspark-driver](https://github.com/Open-EO/openeo-geopyspark-driver),
+  the GeoPySpark/GeoTrellis based openEO backend implementation.
+  The separation is not perfect, but generally speaking:
+  openeo-python-driver takes care of handling the REST API side of the backend
+  and general openEO process graph processing,
+  while openeo-geopyspark-driver focuses on the raster data processing side of the backend.
+- [openeo-aggregator](https://github.com/Open-EO/openeo-aggregator),
+  an openEO compatible backend that federates multiple openEO backends
+  and exposes these through a single API endpoint.
+
+Changes in openeo-python-driver can affect these projects,
+so prefer backward-compatible interface changes and flag any needed follow-ups.
+Also, make sure to handle versioning appropriately.
+E.g. bump the openeo-python-driver version when downstream projects
+might need to explicitly depend on a new feature,
+or raise the minimum `openeo` (client) dependency version
+when relying on new openeo-python-client features.
 
 ## Scope of changes
 
