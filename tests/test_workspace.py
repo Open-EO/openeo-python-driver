@@ -2,14 +2,15 @@ import datetime as dt
 import os
 import shutil
 import tempfile
+import time
 from pathlib import Path
-from typing import Set
+from typing import List, Set
 
 from pystac import Asset, Catalog, Collection, Extent, Item, SpatialExtent, TemporalExtent, CatalogType, Link, RelType
 import pytest
 
 from openeo_driver.util.date_math import now_utc
-from openeo_driver.workspace import DiskWorkspace, MergeOptions
+from openeo_driver.workspace import DiskWorkspace, MergeOptions, _merge_derived_from_links
 
 
 @pytest.mark.parametrize("merge", [
@@ -330,6 +331,99 @@ def test_adjacent_collections_do_not_have_interfering_items_and_assets(tmp_path)
 
     # collection2 should not overwrite collection1's items/assets
     assert asset_contents(collection_filename="collection1.json") == "collection1-ASSET1.TIF-asset1.tif\n"
+
+
+def _collection_with_derived_from_links(
+    tmp_path: Path, collection_id: str, derived_from_hrefs: List[str]
+) -> Collection:
+    collection = Collection(
+        id=collection_id,
+        description=collection_id,
+        extent=Extent(SpatialExtent([[-180, -90, 180, 90]]), TemporalExtent([[None, None]])),
+    )
+    for i in range(3):
+        collection.add_item(Item(id=f"item{i}", geometry=None, bbox=None, datetime=now_utc(), properties={}))
+    for href in derived_from_hrefs:
+        collection.add_link(Link(rel=RelType.DERIVED_FROM, target=href))
+
+    collection_dir = tmp_path / collection_id
+    collection.normalize_and_save(root_href=str(collection_dir), catalog_type=CatalogType.SELF_CONTAINED)
+    return Collection.from_file(str(collection_dir / "collection.json"))
+
+
+def _derived_from_hrefs(collection: Collection) -> List[str]:
+    return [link.href for link in collection.get_links(rel=RelType.DERIVED_FROM)]
+
+
+@pytest.mark.timeout(60)
+def test_merge_derived_from_links_is_fast_for_large_collection():
+    # Link.href (transform_href=True) checks the link target against the whole link hierarchy of the collection
+    # (all items and derived_from links); comparing every new derived_from link with every existing one that way
+    # made the merge prohibitively slow for real-world collections (thousands of items and derived_from links).
+    def collection(collection_id: str, item_count: int, derived_from_hrefs: List[str]) -> Collection:
+        collection = Collection(
+            id=collection_id,
+            description=collection_id,
+            extent=Extent(SpatialExtent([[-180, -90, 180, 90]]), TemporalExtent([[None, None]])),
+            catalog_type=CatalogType.SELF_CONTAINED,  # relative hrefs: this is what triggers the hierarchy check
+        )
+        collection.set_self_href(f"/workspace/{collection_id}/collection.json")
+        for i in range(item_count):
+            collection.add_item(Item(id=f"item{i}", geometry=None, bbox=None, datetime=now_utc(), properties={}))
+        for href in derived_from_hrefs:
+            collection.add_link(Link(rel=RelType.DERIVED_FROM, target=href))
+        return collection
+
+    existing_collection = collection(
+        "existing",
+        item_count=8000,
+        derived_from_hrefs=[f"s3://bucket/j-{i}/stac-item-collection.json" for i in range(8000)],
+    )
+    new_collection = collection(
+        "new",
+        item_count=0,
+        derived_from_hrefs=[f"s3://bucket/j-new/stac-item-collection-{i}.json" for i in range(8)],
+    )
+
+    start = time.perf_counter()
+    _merge_derived_from_links(existing_collection, new_collection)
+    elapsed = time.perf_counter() - start
+
+    assert elapsed < 1
+    assert len(existing_collection.get_links(rel=RelType.DERIVED_FROM)) == 8008
+
+
+def test_merge_derived_from_links_deduplicates_and_preserves_order(tmp_path):
+    existing_collection = _collection_with_derived_from_links(
+        tmp_path, "existing", ["https://src.test/a", "https://src.test/b"]
+    )
+    new_collection = _collection_with_derived_from_links(
+        tmp_path,
+        "new",
+        ["https://src.test/d", "https://src.test/b", "https://src.test/c", "https://src.test/d"],
+    )
+
+    _merge_derived_from_links(existing_collection, new_collection)
+
+    assert _derived_from_hrefs(existing_collection) == [
+        "https://src.test/a",
+        "https://src.test/b",
+        "https://src.test/d",
+        "https://src.test/c",
+    ]
+
+
+def test_merge_derived_from_links_without_href_raises(tmp_path):
+    # This test is just added to not change functionaly when changing how merging
+    # of derived from links work for optimizing performance. It was never validated
+    # that this is an actual requirement if it is OK to skip such links this test can be removed.
+    existing_collection = _collection_with_derived_from_links(tmp_path, "existing", ["https://src.test/a"])
+    new_collection = _collection_with_derived_from_links(tmp_path, "new", [])
+    target_without_self_href = Item(id="no-href", geometry=None, bbox=None, datetime=now_utc(), properties={})
+    new_collection.add_link(Link(rel=RelType.DERIVED_FROM, target=target_without_self_href))
+
+    with pytest.raises(ValueError, match="does not have an HREF set"):
+        _merge_derived_from_links(existing_collection, new_collection)
 
 
 def _collection(
