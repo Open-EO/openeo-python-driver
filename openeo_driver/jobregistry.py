@@ -24,7 +24,11 @@ from openeo_driver.backend import BatchJobMetadata, JobListing
 from openeo_driver.config import get_backend_config
 from openeo_driver.constants import JOB_STATUS
 from openeo_driver.errors import InternalException, JobNotFoundException
-from openeo_driver.util.auth import ClientCredentials, ClientCredentialsAccessTokenHelper
+from openeo_driver.util.auth import (
+    ClientCredentials,
+    ClientCredentialsAccessTokenHelper,
+    ClientAssertionCredentials,
+)
 from openeo_driver.util.logging import ExtraLoggingFilter
 from openeo_driver.utils import generate_unique_id
 
@@ -268,10 +272,27 @@ class EjrApiResponseError(EjrApiError):
 
 def get_ejr_credentials_from_env(
     env: Optional[typing.Mapping] = None, *, strict: bool = True
-) -> Union[ClientCredentials, None]:
+) -> Union[ClientCredentials, ClientAssertionCredentials, None]:
     # TODO only really used in openeo-geopyspark-driver atm
     # TODO Generalize this functionality (map env vars to NamedTuple) in some way?
     env = env or os.environ
+
+    if env.get("OPENEO_EJR_OIDC_CLIENT_ASSERTION_FILE"):
+        # Provider-specific details (e.g. the token URL of a cloud provider's workload identity setup)
+        # are supplied by the deployment through these env vars.
+        env_var_mapping = {
+            "token_url": "OPENEO_EJR_OIDC_TOKEN_URL",
+            "client_id": "OPENEO_EJR_OIDC_CLIENT_ID",
+            "scope": "OPENEO_EJR_OIDC_SCOPE",
+            "assertion_file": "OPENEO_EJR_OIDC_CLIENT_ASSERTION_FILE",
+        }
+        missing = [e for e in env_var_mapping.values() if not env.get(e)]
+        if missing:
+            if strict:
+                raise EjrError(f"Failed building {ClientAssertionCredentials.__name__} from env: missing {missing!r}")
+        else:
+            _log.debug("Got EJR credentials from env vars (client assertion style)")
+            return ClientAssertionCredentials(**{a: env[e] for a, e in env_var_mapping.items()})
 
     if os.environ.get("OPENEO_EJR_OIDC_CLIENT_CREDENTIALS"):
         creds = ClientCredentials.from_credentials_string(
@@ -354,8 +375,17 @@ class ElasticJobRegistry(JobRegistryInterface):
         assert self._backend_id
         return self._backend_id
 
-    def setup_auth_oidc_client_credentials(self, credentials: ClientCredentials) -> None:
-        """Set up OIDC client credentials authentication."""
+    def _jobs_path(self, job_id: Optional[str] = None) -> str:
+        """Path of the jobs collection, or of a single job."""
+        path = "/jobs"
+        if job_id is not None:
+            path += f"/{job_id}"
+        return path
+
+    def setup_auth_oidc_client_credentials(
+        self, credentials: Union[ClientCredentials, ClientAssertionCredentials]
+    ) -> None:
+        """Set up OAuth client credentials authentication (with client secret or JWT client assertion)."""
         # TODO: just move this to __init__ instead of requiring this additional setup method?
         self._access_token_helper.setup_credentials(credentials)
 
@@ -487,7 +517,7 @@ class ElasticJobRegistry(JobRegistryInterface):
         }
         with ExtraLoggingFilter.with_extra_logging(job_id=job_id):
             self._log.info(f"EJR creating {job_id=} {created=}")
-            result = self._do_request("POST", "/jobs", json=job_data, expected_status=201)
+            result = self._do_request("POST", self._jobs_path(), json=job_data, expected_status=201)
             return result
 
     def _preserialize(self, data: dict) -> str:
@@ -544,7 +574,7 @@ class ElasticJobRegistry(JobRegistryInterface):
         with ExtraLoggingFilter.with_extra_logging(job_id=job_id, user_id=user_id):
             try:
                 self._get_job(job_id=job_id, user_id=user_id, fields=["job_id"])  # assert own job
-                self._do_request(method="DELETE", path=f"/jobs/{job_id}", log_response_errors=False)
+                self._do_request(method="DELETE", path=self._jobs_path(job_id), log_response_errors=False)
                 self._log.info(f"EJR deleted {job_id=}")
             except EjrApiResponseError as e:
                 if e.status_code == 404:
@@ -607,7 +637,7 @@ class ElasticJobRegistry(JobRegistryInterface):
         """Generic update method"""
         with ExtraLoggingFilter.with_extra_logging(job_id=job_id):
             self._log.info(f"EJR update {job_id=} {data=}")
-            return self._do_request("PATCH", f"/jobs/{job_id}", json=data)
+            return self._do_request("PATCH", self._jobs_path(job_id), json=data)
 
     def set_dependencies(
         self, job_id: str, *, user_id: Optional[str] = None, dependencies: List[Dict[str, str]]
@@ -645,7 +675,7 @@ class ElasticJobRegistry(JobRegistryInterface):
             "_source": list(fields),
         }
         self._log.debug(f"Doing search with query {json.dumps(body)}")
-        return self._do_request("POST", "/jobs/search", json=body, retry=True)
+        return self._do_request("POST", self._jobs_path() + "/search", json=body, retry=True)
 
     def _search_paginated(
         self,
@@ -669,7 +699,7 @@ class ElasticJobRegistry(JobRegistryInterface):
             "_source": list(fields),
         }
         self._log.debug(f"Doing search with query {json.dumps(body)} and {params=}")
-        response = self._do_request("POST", "/jobs/search/paginated", params=params, json=body, retry=True)
+        response = self._do_request("POST", self._jobs_path() + "/search/paginated", params=params, json=body, retry=True)
         # Response structure:
         #   {
         #       "jobs": [list of job docs],
@@ -830,6 +860,38 @@ class ElasticJobRegistry(JobRegistryInterface):
         return all_jobs[:max_count]
 
 
+EJR_API_VERSIONS = ("v1", "v2")
+
+
+def build_elastic_job_registry(
+    api_url: str,
+    backend_id: Optional[str] = None,
+    *,
+    api_version: Optional[str] = None,
+    **kwargs,
+) -> ElasticJobRegistry:
+    """
+    Build an EJR client, using the legacy v1 API unless v2 is explicitly opted in.
+
+    :param api_version: "v1" (legacy EJR API) or "v2" (opt-in jobs-v2 API).
+        When not specified, the `ejr_api_version` backend config setting is used,
+        which defaults to "v1".
+
+    Additional keyword arguments are passed to the client constructor.
+    """
+    if api_version is None:
+        api_version = get_backend_config().ejr_api_version
+    if api_version == "v1":
+        return ElasticJobRegistry(api_url=api_url, backend_id=backend_id, **kwargs)
+    elif api_version == "v2":
+        # Local import to avoid circular import (jobregistry_v2 builds on this module)
+        from openeo_driver.jobregistry_v2 import ElasticJobRegistryV2
+
+        return ElasticJobRegistryV2(api_url=api_url, backend_id=backend_id, **kwargs)
+    else:
+        raise ValueError(f"Unsupported EJR API version {api_version!r}, expected one of {EJR_API_VERSIONS}")
+
+
 class CliApp:
     """
     Simple CLI to Elastic Job Registry API for testing, development and debugging
@@ -894,7 +956,11 @@ class CliApp:
         cli_list_user.add_argument("--backend-id", help="Backend id to filter on.")
         cli_list_user.add_argument("user_id", help="User id to filter on.")
         cli_list_user.add_argument("--limit", type=int, default=None, help="Page size of job listing")
-        cli_list_user.add_argument("--page", default=0)
+        cli_list_user.add_argument("--page", help="Page number, requires --limit (EJR API v1 only).")
+        cli_list_user.add_argument(
+            "--cursor",
+            help="Cursor of the page to list, as printed by a previous listing. Requires --limit (EJR API v2 only).",
+        )
         cli_list_user.set_defaults(func=self.list_user_jobs)
 
         cli_create = subparsers.add_parser("create", help="Create a new job.")
@@ -943,9 +1009,12 @@ class CliApp:
         else:
             _log.warning("No backend id specified, using default %r", self._DEFAULT_BACKEND_ID)
             backend_id = self._DEFAULT_BACKEND_ID
-        ejr = ElasticJobRegistry(
+        # EJR API version: legacy "v1" unless "v2" is explicitly opted in.
+        api_version = self.environ.get("OPENEO_EJR_API_VERSION") or "v1"
+        ejr = build_elastic_job_registry(
             api_url=api_url,
             backend_id=backend_id,
+            api_version=api_version,
             _debug_show_curl=cli_args.show_curl if cli_args else False,
         )
 
@@ -989,9 +1058,18 @@ class CliApp:
     def list_user_jobs(self, args: argparse.Namespace):
         user_id = args.user_id
         ejr = self._get_job_registry(cli_args=args)
+        pagination_param = ejr.PAGINATION_URL_PARAM
+        # Each EJR API version supports only one of these pagination options (named like its URL parameter).
+        options = {"page": args.page, "cursor": args.cursor}
+        value = options.pop(pagination_param)
+        for name, unsupported in options.items():
+            if unsupported is not None:
+                raise ValueError(f"--{name} is not supported by this EJR API version, use --{pagination_param}.")
         request_parameters = {}
-        if args.page:
-            request_parameters[ElasticJobRegistry.PAGINATION_URL_PARAM] = str(args.page)
+        if value is not None:
+            if not args.limit:
+                raise ValueError(f"--{pagination_param} requires --limit.")
+            request_parameters[pagination_param] = value
         jobs = ejr.list_user_jobs(
             user_id=user_id,
             # TODO: option to return more fields?
@@ -1001,7 +1079,12 @@ class CliApp:
         )
         print(f"Found {len(jobs)} jobs for user {user_id!r}:")
         if isinstance(jobs, JobListing):
-            pprint.pp(jobs.to_response_dict(build_url=lambda d: "/jobs?" + urllib.parse.urlencode(d)))
+            response = jobs.to_response_dict(build_url=lambda d: "/jobs?" + urllib.parse.urlencode(d))
+            pprint.pp(response)
+            for link in response["links"]:
+                # Show the decoded value, ready to be used as command line argument.
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(link["href"]).query)
+                print(f"Next page: --limit {args.limit} --{pagination_param} {shlex.quote(query[pagination_param][0])}")
         elif isinstance(jobs, list):
             pprint.pp(jobs)
         else:
