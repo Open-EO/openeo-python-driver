@@ -277,27 +277,22 @@ def get_ejr_credentials_from_env(
     # TODO Generalize this functionality (map env vars to NamedTuple) in some way?
     env = env or os.environ
 
-    if env.get("OPENEO_EJR_AZURE_CLIENT_ID"):
-        # Azure workload identity: `OPENEO_EJR_AZURE_CLIENT_ID` is the caller's app registration,
-        # which is not necessarily the pod's own workload identity (`AZURE_CLIENT_ID`).
-        # The other `AZURE_*` variables are injected by the Azure workload identity webhook.
+    if env.get("OPENEO_EJR_OIDC_CLIENT_ASSERTION_FILE"):
+        # Provider-specific details (e.g. the token URL of a cloud provider's workload identity setup)
+        # are supplied by the deployment through these env vars.
         env_var_mapping = {
-            "client_id": "OPENEO_EJR_AZURE_CLIENT_ID",
-            "scope": "OPENEO_EJR_AZURE_SCOPE",
-            "tenant_id": "AZURE_TENANT_ID",
-            "assertion_file": "AZURE_FEDERATED_TOKEN_FILE",
+            "token_url": "OPENEO_EJR_OIDC_TOKEN_URL",
+            "client_id": "OPENEO_EJR_OIDC_CLIENT_ID",
+            "scope": "OPENEO_EJR_OIDC_SCOPE",
+            "assertion_file": "OPENEO_EJR_OIDC_CLIENT_ASSERTION_FILE",
         }
         missing = [e for e in env_var_mapping.values() if not env.get(e)]
         if missing:
             if strict:
                 raise EjrError(f"Failed building {ClientAssertionCredentials.__name__} from env: missing {missing!r}")
         else:
-            kwargs = {a: env[e] for a, e in env_var_mapping.items()}
-            authority_host = env.get("AZURE_AUTHORITY_HOST") or "https://login.microsoftonline.com/"
-            tenant_id = kwargs.pop("tenant_id")
-            token_url = f"{authority_host.rstrip('/')}/{tenant_id}/oauth2/v2.0/token"
-            _log.debug("Got EJR credentials from env vars (Azure workload identity)")
-            return ClientAssertionCredentials(token_url=token_url, **kwargs)
+            _log.debug("Got EJR credentials from env vars (client assertion style)")
+            return ClientAssertionCredentials(**{a: env[e] for a, e in env_var_mapping.items()})
 
     if os.environ.get("OPENEO_EJR_OIDC_CLIENT_CREDENTIALS"):
         creds = ClientCredentials.from_credentials_string(

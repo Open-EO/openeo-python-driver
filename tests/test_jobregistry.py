@@ -90,47 +90,39 @@ def test_get_ejr_credentials_from_env_strictness_compact(monkeypatch):
     assert creds is None
 
 
-WORKLOAD_IDENTITY_ENV = {
-    "OPENEO_EJR_AZURE_CLIENT_ID": "caller-app",
-    "OPENEO_EJR_AZURE_SCOPE": "api://registry/.default",
-    "AZURE_CLIENT_ID": "pod-identity",
-    "AZURE_TENANT_ID": "tenant-1",
-    "AZURE_FEDERATED_TOKEN_FILE": "/var/run/secrets/azure/tokens/azure-identity-token",
-    "AZURE_AUTHORITY_HOST": "https://login.test/",
+CLIENT_ASSERTION_ENV = {
+    "OPENEO_EJR_OIDC_TOKEN_URL": "https://login.test/tenant-1/oauth2/v2.0/token",
+    "OPENEO_EJR_OIDC_CLIENT_ID": "caller-app",
+    "OPENEO_EJR_OIDC_SCOPE": "api://registry/.default",
+    "OPENEO_EJR_OIDC_CLIENT_ASSERTION_FILE": "/var/run/secrets/tokens/identity-token",
 }
 
 
-def test_get_ejr_credentials_from_env_workload_identity():
-    creds = get_ejr_credentials_from_env(WORKLOAD_IDENTITY_ENV)
+def test_get_ejr_credentials_from_env_client_assertion():
+    creds = get_ejr_credentials_from_env(CLIENT_ASSERTION_ENV)
     assert creds == ClientAssertionCredentials(
         token_url="https://login.test/tenant-1/oauth2/v2.0/token",
         client_id="caller-app",
         scope="api://registry/.default",
-        assertion_file="/var/run/secrets/azure/tokens/azure-identity-token",
+        assertion_file="/var/run/secrets/tokens/identity-token",
     )
 
 
-def test_get_ejr_credentials_from_env_workload_identity_default_authority():
-    env = {k: v for k, v in WORKLOAD_IDENTITY_ENV.items() if k != "AZURE_AUTHORITY_HOST"}
-    creds = get_ejr_credentials_from_env(env)
-    assert creds.token_url == "https://login.microsoftonline.com/tenant-1/oauth2/v2.0/token"
-
-
-def test_get_ejr_credentials_from_env_workload_identity_precedence():
+def test_get_ejr_credentials_from_env_client_assertion_precedence():
     env = dict(
-        WORKLOAD_IDENTITY_ENV,
+        CLIENT_ASSERTION_ENV,
         OPENEO_EJR_OIDC_ISSUER="https://id.example",
-        OPENEO_EJR_OIDC_CLIENT_ID="c-9876",
         OPENEO_EJR_OIDC_CLIENT_SECRET="!@#$%%",
     )
     assert isinstance(get_ejr_credentials_from_env(env), ClientAssertionCredentials)
 
 
-def test_get_ejr_credentials_from_env_strictness_workload_identity():
-    env = {k: v for k, v in WORKLOAD_IDENTITY_ENV.items() if k not in {"OPENEO_EJR_AZURE_SCOPE", "AZURE_TENANT_ID"}}
+def test_get_ejr_credentials_from_env_strictness_client_assertion():
+    omitted = {"OPENEO_EJR_OIDC_TOKEN_URL", "OPENEO_EJR_OIDC_SCOPE"}
+    env = {k: v for k, v in CLIENT_ASSERTION_ENV.items() if k not in omitted}
     with pytest.raises(
         EjrError,
-        match=r"Failed building ClientAssertionCredentials from env: missing \['OPENEO_EJR_AZURE_SCOPE', 'AZURE_TENANT_ID'\]",
+        match=r"Failed building ClientAssertionCredentials from env: missing \['OPENEO_EJR_OIDC_TOKEN_URL', 'OPENEO_EJR_OIDC_SCOPE'\]",
     ):
         _ = get_ejr_credentials_from_env(env)
     assert get_ejr_credentials_from_env(env, strict=False) is None
