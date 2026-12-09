@@ -23,6 +23,7 @@ and start a new "In Progress" section above it.
 
 ## In progress: 0.142.0
 
+- Move audience-based logging (`AudienceLoggingFilter`, `UserFacingLogger`, `DeveloperLogger`, `user_facing_log_context`, ...) from openeo-geopyspark-driver to `openeo_driver.util.logging`; `get_logging_config` now adds the `AudienceLoggingFilter` to all JSON handlers ([#577](https://github.com/Open-EO/openeo-python-driver/issues/577))
 - Add `openeo_driver.integrations.azure.asset_urls.AzureBlobSasAssetUrls`, an `asset_url` implementation that gives batch job result assets stored in Azure Blob Storage direct, read-only SAS URLs (user delegation SAS with credentials from the environment, e.g. AKS workload identity, or signed with a storage account key), so clients download them from Azure instead of through the web app. Requires the new `azure` extra. ([openeo-geopyspark-driver#1975](https://github.com/Open-EO/openeo-geopyspark-driver/pull/1975))
 - Support non-standard `audience` query parameter on `GET /jobs/{job_id}/logs` (e.g. `all` to include developer-only logs), passed to `BatchJobs.get_log_entries` ([openeo-geotrellis-extensions#872](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/872))
 - Add `resample_cube_temporal` process (`DriverDataCube.resample_cube_temporal`, dry-run support, validation of `dimension`/`valid_within`)
