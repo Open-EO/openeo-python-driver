@@ -43,6 +43,9 @@ and start a new "In Progress" section above it.
 - Require `openeo-python-client>=0.55.0` for `CubeMetadata.has_spatial_dimensions`.
 - `export_workspace`: speed up merging `derived_from` links into a large existing STAC Collection.
 - Improve handling of "full 360 longitude span" handling in `BoundingBox` and `normalize_west_east_longitude` ([Open-EO/openeo-geopyspark-driver#1974](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1974))
+- Add an opt-in `ElasticJobRegistryV2` client for the EJR `/v2/jobs` API, with dedicated user/active/cleanup listings, structured `next_page` continuations encoded in cursor links, and ETag-based conditional updates and deletions, alongside the unchanged legacy client. The legacy v1 API stays the default: opt in to v2 through the `ejr_api_version="v2"` backend config setting, the `api_version` argument of the new `build_elastic_job_registry()` factory, or the `OPENEO_EJR_API_VERSION=v2` env var for the `jobregistry` CLI.
+- `ElasticJobRegistryV2`: reject a zero page size instead of treating it as an unbounded listing ([#570](https://github.com/Open-EO/openeo-python-driver/pull/570))
+- Elastic Job Registry (v1 and v2 clients): support authentication with a JWT client assertion (`ClientAssertionCredentials`) instead of a client secret, e.g. for workload identity federation. Built by `get_ejr_credentials_from_env()` from the `OPENEO_EJR_OIDC_TOKEN_URL`, `OPENEO_EJR_OIDC_CLIENT_ID`, `OPENEO_EJR_OIDC_SCOPE` and `OPENEO_EJR_OIDC_CLIENT_ASSERTION_FILE` env vars; handled by `ClientCredentialsAccessTokenHelper` ([#570](https://github.com/Open-EO/openeo-python-driver/pull/570))
 
 
 ## 0.141.0

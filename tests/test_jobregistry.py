@@ -32,7 +32,7 @@ from openeo_driver.testing import (
     caplog_with_custom_formatter,
     config_overrides,
 )
-from openeo_driver.util.auth import ClientCredentials
+from openeo_driver.util.auth import ClientCredentials, ClientAssertionCredentials
 from openeo_driver.util.logging import ExtraLoggingFilter
 
 DUMMY_PROCESS = {
@@ -88,6 +88,44 @@ def test_get_ejr_credentials_from_env_strictness_compact(monkeypatch):
         _ = get_ejr_credentials_from_env()
     creds = get_ejr_credentials_from_env(strict=False)
     assert creds is None
+
+
+CLIENT_ASSERTION_ENV = {
+    "OPENEO_EJR_OIDC_TOKEN_URL": "https://login.test/tenant-1/oauth2/v2.0/token",
+    "OPENEO_EJR_OIDC_CLIENT_ID": "caller-app",
+    "OPENEO_EJR_OIDC_SCOPE": "api://registry/.default",
+    "OPENEO_EJR_OIDC_CLIENT_ASSERTION_FILE": "/var/run/secrets/tokens/identity-token",
+}
+
+
+def test_get_ejr_credentials_from_env_client_assertion():
+    creds = get_ejr_credentials_from_env(CLIENT_ASSERTION_ENV)
+    assert creds == ClientAssertionCredentials(
+        token_url="https://login.test/tenant-1/oauth2/v2.0/token",
+        client_id="caller-app",
+        scope="api://registry/.default",
+        assertion_file="/var/run/secrets/tokens/identity-token",
+    )
+
+
+def test_get_ejr_credentials_from_env_client_assertion_precedence():
+    env = dict(
+        CLIENT_ASSERTION_ENV,
+        OPENEO_EJR_OIDC_ISSUER="https://id.example",
+        OPENEO_EJR_OIDC_CLIENT_SECRET="!@#$%%",
+    )
+    assert isinstance(get_ejr_credentials_from_env(env), ClientAssertionCredentials)
+
+
+def test_get_ejr_credentials_from_env_strictness_client_assertion():
+    omitted = {"OPENEO_EJR_OIDC_TOKEN_URL", "OPENEO_EJR_OIDC_SCOPE"}
+    env = {k: v for k, v in CLIENT_ASSERTION_ENV.items() if k not in omitted}
+    with pytest.raises(
+        EjrError,
+        match=r"Failed building ClientAssertionCredentials from env: missing \['OPENEO_EJR_OIDC_TOKEN_URL', 'OPENEO_EJR_OIDC_SCOPE'\]",
+    ):
+        _ = get_ejr_credentials_from_env(env)
+    assert get_ejr_credentials_from_env(env, strict=False) is None
 
 
 def test_get_partial_job_status():
