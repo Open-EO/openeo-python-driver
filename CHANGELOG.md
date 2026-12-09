@@ -43,8 +43,8 @@ and start a new "In Progress" section above it.
 - Require `openeo-python-client>=0.55.0` for `CubeMetadata.has_spatial_dimensions`.
 - `export_workspace`: speed up merging `derived_from` links into a large existing STAC Collection.
 - Add an opt-in `ElasticJobRegistryV2` client for the EJR `/v2/jobs` API, with dedicated user/active/cleanup listings, structured `next_page` continuations encoded in cursor links, and ETag-based conditional updates and deletions, alongside the unchanged legacy client. The legacy v1 API stays the default: opt in to v2 through the `ejr_api_version="v2"` backend config setting, the `api_version` argument of the new `build_elastic_job_registry()` factory, or the `OPENEO_EJR_API_VERSION=v2` env var for the `jobregistry` CLI.
-- Reject a zero page size instead of treating it as an unbounded jobs-v2 listing.
-- EJR client: support authentication with a JWT client assertion (`ClientAssertionCredentials`) instead of a client secret, e.g. for Azure workload identity (federated credentials). For Azure, set `OPENEO_EJR_AZURE_CLIENT_ID` (the caller's app registration) and `OPENEO_EJR_AZURE_SCOPE` (e.g. `api://<registry-app-id>/.default`); `get_ejr_credentials_from_env()` then exchanges the pod's projected service account token (`AZURE_FEDERATED_TOKEN_FILE`, `AZURE_TENANT_ID`, injected by the workload identity webhook) for an Entra ID access token with that scope.
+- `ElasticJobRegistryV2`: reject a zero page size instead of treating it as an unbounded listing ([#570](https://github.com/Open-EO/openeo-python-driver/pull/570))
+- Support OAuth client credentials with a JWT client assertion (`ClientAssertionCredentials`, e.g. for workload identity federation) in `ClientCredentialsAccessTokenHelper`, and configure it through `OPENEO_EJR_OIDC_*` env vars in `get_ejr_credentials_from_env()` ([#570](https://github.com/Open-EO/openeo-python-driver/pull/570))
 
 
 ## 0.141.0
