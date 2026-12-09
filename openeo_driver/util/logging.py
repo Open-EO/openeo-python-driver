@@ -12,6 +12,7 @@ from typing import Dict, List, Optional, Union, Callable
 import flask
 import pythonjsonlogger.jsonlogger
 
+from openeo_driver.util.audience_logging import AudienceLoggingFilter
 from openeo_driver.utils import generate_unique_id
 
 _log = logging.getLogger(__name__)
@@ -74,7 +75,8 @@ def get_logging_config(
 
     json_filters = [
         # Enabled filters by default.
-        "ExtraLoggingFilter"
+        "ExtraLoggingFilter",
+        "AudienceLoggingFilter",
     ]
 
     if context == LOGGING_CONTEXT_FLASK:
@@ -165,6 +167,7 @@ def get_logging_config(
             # BatchJobLoggingFilter is legacy filter name for GlobalExtraLoggingFilter
             "BatchJobLoggingFilter": {"()": BatchJobLoggingFilter},
             "ExtraLoggingFilter": {"()": ExtraLoggingFilter},
+            "AudienceLoggingFilter": {"()": AudienceLoggingFilter},
         },
         "formatters": {
             "basic": {
