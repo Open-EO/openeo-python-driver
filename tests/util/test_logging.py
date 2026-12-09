@@ -472,11 +472,11 @@ def test_setup_logging_rotating_file_json(pytester, tmp_path):
             logging_config = get_logging_config(
                 root_handlers=[LOG_HANDLER_ROTATING_FILE_JSON],
                 log_file={str(log_file)!r},
-                rotating_file_max_bytes=1024,
+                rotating_file_max_bytes=2048,
             )
             setup_logging(logging_config)
 
-            for i in range(10):
+            for i in range(15):
                 _log.warning(f"Hello warning {{i}}")
 
         if __name__ == "__main__":
@@ -490,7 +490,7 @@ def test_setup_logging_rotating_file_json(pytester, tmp_path):
 
     # Log file has rolled over
     assert _decode_json_lines(log_file.read_text())[0] == DictSubSet(
-        {"message": re_assert.Matches("Hello warning [3-9]")},
+        {"message": re_assert.Matches("Hello warning ([3-9]|1[0-4])")},
     )
     # Backup has first log entry
     backup = log_file.with_suffix(".log.1")
