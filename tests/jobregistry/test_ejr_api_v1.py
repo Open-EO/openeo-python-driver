@@ -14,16 +14,9 @@ from openeo.util import dict_no_none
 from openeo_driver.backend import JobListing
 from openeo_driver.constants import JOB_STATUS
 from openeo_driver.errors import InternalException, JobNotFoundException
-from openeo_driver.jobregistry import (
-    DEPENDENCY_STATUS,
-    PARTIAL_JOB_STATUS,
-    EjrApiError,
-    EjrApiResponseError,
-    EjrError,
-    ElasticJobRegistry,
-    ejr_job_info_to_metadata,
-    get_ejr_credentials_from_env,
-)
+from openeo_driver.jobregistry.common import DEPENDENCY_STATUS
+from openeo_driver.jobregistry.ejr import EjrApiError, EjrApiResponseError, EjrError
+from openeo_driver.jobregistry.ejr_api_v1 import ElasticJobRegistry
 from openeo_driver.testing import (
     DictSubSet,
     IgnoreOrder,
@@ -32,7 +25,7 @@ from openeo_driver.testing import (
     caplog_with_custom_formatter,
     config_overrides,
 )
-from openeo_driver.util.auth import ClientCredentials, ClientAssertionCredentials
+from openeo_driver.util.auth import ClientCredentials
 from openeo_driver.util.logging import ExtraLoggingFilter
 
 DUMMY_PROCESS = {
@@ -45,107 +38,6 @@ DUMMY_PROCESS = {
         },
     },
 }
-
-
-def test_get_ejr_credentials_from_env_legacy(monkeypatch):
-    monkeypatch.setenv("OPENEO_EJR_OIDC_ISSUER", "https://id.example")
-    monkeypatch.setenv("OPENEO_EJR_OIDC_CLIENT_ID", "c-9876")
-    monkeypatch.setenv("OPENEO_EJR_OIDC_CLIENT_SECRET", "!@#$%%")
-    creds = get_ejr_credentials_from_env()
-    assert creds == ("https://id.example", "c-9876", "!@#$%%")
-
-
-def test_get_ejr_credentials_from_env_compact(monkeypatch):
-    monkeypatch.setenv("OPENEO_EJR_OIDC_CLIENT_CREDENTIALS", "c-534:!f00ba>@https://id2.example")
-    creds = get_ejr_credentials_from_env()
-    assert creds == ("https://id2.example", "c-534", "!f00ba>")
-
-
-def test_get_ejr_credentials_from_env_both(monkeypatch):
-    monkeypatch.setenv("OPENEO_EJR_OIDC_ISSUER", "https://id.example")
-    monkeypatch.setenv("OPENEO_EJR_OIDC_CLIENT_ID", "c-9876")
-    monkeypatch.setenv("OPENEO_EJR_OIDC_CLIENT_SECRET", "!@#$%%")
-    monkeypatch.setenv("OPENEO_EJR_OIDC_CLIENT_CREDENTIALS", "c-534:!f00ba>@https://id2.example")
-    creds = get_ejr_credentials_from_env()
-    assert creds == ("https://id2.example", "c-534", "!f00ba>")
-
-
-def test_get_ejr_credentials_from_env_strictness_legacy(monkeypatch):
-    monkeypatch.setenv("OPENEO_EJR_OIDC_ISSUER", "https://id.example")
-    monkeypatch.setenv("OPENEO_EJR_OIDC_CLIENT_ID", "c-9876")
-    with pytest.raises(
-        EjrError,
-        match="Failed building ClientCredentials from env: missing {'OPENEO_EJR_OIDC_CLIENT_SECRET'}",
-    ):
-        _ = get_ejr_credentials_from_env()
-    creds = get_ejr_credentials_from_env(strict=False)
-    assert creds is None
-
-
-def test_get_ejr_credentials_from_env_strictness_compact(monkeypatch):
-    monkeypatch.setenv("OPENEO_EJR_OIDC_CLIENT_CREDENTIALS", "c-534@https://id2.example")
-    with pytest.raises(ValueError, match="Failed parsing ClientCredentials from credentials string"):
-        _ = get_ejr_credentials_from_env()
-    creds = get_ejr_credentials_from_env(strict=False)
-    assert creds is None
-
-
-CLIENT_ASSERTION_ENV = {
-    "OPENEO_EJR_OIDC_TOKEN_URL": "https://login.test/tenant-1/oauth2/v2.0/token",
-    "OPENEO_EJR_OIDC_CLIENT_ID": "caller-app",
-    "OPENEO_EJR_OIDC_SCOPE": "api://registry/.default",
-    "OPENEO_EJR_OIDC_CLIENT_ASSERTION_FILE": "/var/run/secrets/tokens/identity-token",
-}
-
-
-def test_get_ejr_credentials_from_env_client_assertion():
-    creds = get_ejr_credentials_from_env(CLIENT_ASSERTION_ENV)
-    assert creds == ClientAssertionCredentials(
-        token_url="https://login.test/tenant-1/oauth2/v2.0/token",
-        client_id="caller-app",
-        scope="api://registry/.default",
-        assertion_file="/var/run/secrets/tokens/identity-token",
-    )
-
-
-def test_get_ejr_credentials_from_env_client_assertion_precedence():
-    env = dict(
-        CLIENT_ASSERTION_ENV,
-        OPENEO_EJR_OIDC_ISSUER="https://id.example",
-        OPENEO_EJR_OIDC_CLIENT_SECRET="!@#$%%",
-    )
-    assert isinstance(get_ejr_credentials_from_env(env), ClientAssertionCredentials)
-
-
-def test_get_ejr_credentials_from_env_strictness_client_assertion():
-    omitted = {"OPENEO_EJR_OIDC_TOKEN_URL", "OPENEO_EJR_OIDC_SCOPE"}
-    env = {k: v for k, v in CLIENT_ASSERTION_ENV.items() if k not in omitted}
-    with pytest.raises(
-        EjrError,
-        match=r"Failed building ClientAssertionCredentials from env: missing \['OPENEO_EJR_OIDC_TOKEN_URL', 'OPENEO_EJR_OIDC_SCOPE'\]",
-    ):
-        _ = get_ejr_credentials_from_env(env)
-    assert get_ejr_credentials_from_env(env, strict=False) is None
-
-
-def test_get_partial_job_status():
-    assert PARTIAL_JOB_STATUS.for_job_status(JOB_STATUS.CREATED) == 'running'
-    assert PARTIAL_JOB_STATUS.for_job_status(JOB_STATUS.QUEUED) == 'running'
-    assert PARTIAL_JOB_STATUS.for_job_status(JOB_STATUS.RUNNING) == 'running'
-    assert PARTIAL_JOB_STATUS.for_job_status(JOB_STATUS.FINISHED) == 'finished'
-    assert PARTIAL_JOB_STATUS.for_job_status(JOB_STATUS.ERROR) == 'error'
-    assert PARTIAL_JOB_STATUS.for_job_status(JOB_STATUS.CANCELED) == 'canceled'
-
-
-def test_ejr_job_info_to_metadata():
-    job_info = {
-        "job_id": "j-123",
-        "status": "running",
-        "results_metadata_uri": "s3://bucket/path/to/job_metadata.json",
-    }
-
-    metadata = ejr_job_info_to_metadata(job_info)
-    assert metadata.status == JOB_STATUS.RUNNING
 
 
 class TestElasticJobRegistry:
@@ -277,9 +169,7 @@ class TestElasticJobRegistry:
         # explicitly create a requests session to play with, using an adapter from requests_mock
         session = requests.Session()
         session_history: List[requests.Response] = []
-        session.hooks["response"].append(
-            lambda resp, *args, **kwargs: session_history.append(resp)
-        )
+        session.hooks["response"].append(lambda resp, *args, **kwargs: session_history.append(resp))
         adapter = requests_mock.Adapter()
         session.mount("https://", adapter)
 
@@ -308,9 +198,7 @@ class TestElasticJobRegistry:
         )
 
         # Setup up ElasticJobRegistry
-        ejr = ElasticJobRegistry(
-            api_url=self.EJR_API_URL, backend_id="unittests", session=session
-        )
+        ejr = ElasticJobRegistry(api_url=self.EJR_API_URL, backend_id="unittests", session=session)
         credentials = ClientCredentials(
             oidc_issuer=self.OIDC_CLIENT_INFO["oidc_issuer"],
             client_id=self.OIDC_CLIENT_INFO["client_id"],
@@ -319,10 +207,7 @@ class TestElasticJobRegistry:
         ejr.setup_auth_oidc_client_credentials(credentials)
 
         # Check requests so far on custom session
-        assert [
-            f"{r.status_code} {r.request.method} {r.request.url}"
-            for r in session_history
-        ] == [
+        assert [f"{r.status_code} {r.request.method} {r.request.url}" for r in session_history] == [
             "200 GET https://oidc.test/.well-known/openid-configuration",
         ]
 
@@ -331,10 +216,7 @@ class TestElasticJobRegistry:
         assert response == {"info": {"auth": {"state": "ok", "status": "up"}}}
 
         # Check requests on custom session
-        assert [
-            f"{r.status_code} {r.request.method} {r.request.url}"
-            for r in session_history
-        ] == [
+        assert [f"{r.status_code} {r.request.method} {r.request.url}" for r in session_history] == [
             "200 GET https://oidc.test/.well-known/openid-configuration",
             "200 POST https://oidc.test/token",
             "200 GET https://ejr.test/health",
@@ -447,11 +329,7 @@ class TestElasticJobRegistry:
             if user_id is not None:
                 filters.append({"term": {"user_id": user_id}})
             assert request.json() == {
-                "query": {
-                    "bool": {
-                        "filter": filters
-                    }
-                },
+                "query": {"bool": {"filter": filters}},
                 "_source": IgnoreOrder(list(source_fields)),
             }
             job = {"job_id": job_id, "user_id": user_id, "status": status}
@@ -499,13 +377,19 @@ class TestElasticJobRegistry:
 
     def test_delete_job(self, requests_mock, oidc_mock, ejr):
         search_mock = requests_mock.post(
-            f"{self.EJR_API_URL}/jobs/search", [
-                {"json": self._build_handler_post_jobs_search_single_job_lookup(
-                    job_id="job-123", user_id="john", status="created", oidc_mock=oidc_mock,
-                    source_fields=["job_id", "user_id", "created", "status", "updated"]
-                )},
-                {"json": []}
-            ]
+            f"{self.EJR_API_URL}/jobs/search",
+            [
+                {
+                    "json": self._build_handler_post_jobs_search_single_job_lookup(
+                        job_id="job-123",
+                        user_id="john",
+                        status="created",
+                        oidc_mock=oidc_mock,
+                        source_fields=["job_id", "user_id", "created", "status", "updated"],
+                    )
+                },
+                {"json": []},
+            ],
         )
         delete_mock = requests_mock.delete(f"{self.EJR_API_URL}/jobs/job-123", status_code=200, content=b"")
 
@@ -530,8 +414,11 @@ class TestElasticJobRegistry:
         search_mock = requests_mock.post(
             f"{self.EJR_API_URL}/jobs/search",
             json=self._build_handler_post_jobs_search_single_job_lookup(
-                job_id="job-123", user_id="john", status="created", oidc_mock=oidc_mock,
-                source_fields=["job_id", "user_id", "created", "status", "updated"]
+                job_id="job-123",
+                user_id="john",
+                status="created",
+                oidc_mock=oidc_mock,
+                source_fields=["job_id", "user_id", "created", "status", "updated"],
             ),
         )
         delete_mock = requests_mock.delete(
@@ -547,12 +434,21 @@ class TestElasticJobRegistry:
     def test_delete_job_with_verification_direct(self, requests_mock, oidc_mock, ejr, caplog):
         caplog.set_level(logging.DEBUG)
 
-        search_mock = requests_mock.post(f"{self.EJR_API_URL}/jobs/search", [
-            {"json": self._build_handler_post_jobs_search_single_job_lookup(  # assert own job
-                job_id="job-123", user_id="john", status="created", oidc_mock=oidc_mock,
-                source_fields=["job_id", "user_id", "created", "status", "updated"])},
-            {"json": []}  # was deleted, empty search response
-        ])
+        search_mock = requests_mock.post(
+            f"{self.EJR_API_URL}/jobs/search",
+            [
+                {
+                    "json": self._build_handler_post_jobs_search_single_job_lookup(  # assert own job
+                        job_id="job-123",
+                        user_id="john",
+                        status="created",
+                        oidc_mock=oidc_mock,
+                        source_fields=["job_id", "user_id", "created", "status", "updated"],
+                    )
+                },
+                {"json": []},  # was deleted, empty search response
+            ],
+        )
         delete_mock = requests_mock.delete(f"{self.EJR_API_URL}/jobs/job-123", status_code=200, content=b"")
 
         ejr.delete_job(job_id="job-123", user_id="john")
@@ -621,9 +517,7 @@ class TestElasticJobRegistry:
 
         requests_mock.post(f"{self.EJR_API_URL}/jobs/search", json=post_jobs_search)
 
-        with pytest.raises(
-            InternalException, match="Found 2 jobs for job_id='job-123'"
-        ):
+        with pytest.raises(InternalException, match="Found 2 jobs for job_id='job-123'"):
             _ = ejr.get_job(job_id="job-123", user_id="alice")
 
     def test_list_user_jobs(self, requests_mock, oidc_mock, ejr):
@@ -930,9 +824,7 @@ class TestElasticJobRegistry:
             {"job_id": "job-456", "user_id": "bob"},
         ]
 
-    def _handle_patch_jobs(
-        self, oidc_mock: OidcMock, expected_data: Union[dict, DictSubSet]
-    ):
+    def _handle_patch_jobs(self, oidc_mock: OidcMock, expected_data: Union[dict, DictSubSet]):
         """Create a mocking handler for `PATCH /jobs` requests."""
 
         def patch_jobs(request: requests.Request, context):
@@ -1022,12 +914,8 @@ class TestElasticJobRegistry:
         assert patch_job.call_count == 1
 
     def test_set_dependencies(self, requests_mock, oidc_mock, ejr):
-        handler = self._handle_patch_jobs(
-            oidc_mock=oidc_mock, expected_data={"dependencies": [{"foo": "bar"}]}
-        )
-        patch_mock = requests_mock.patch(
-            f"{self.EJR_API_URL}/jobs/job-123", json=handler
-        )
+        handler = self._handle_patch_jobs(oidc_mock=oidc_mock, expected_data={"dependencies": [{"foo": "bar"}]})
+        patch_mock = requests_mock.patch(f"{self.EJR_API_URL}/jobs/job-123", json=handler)
 
         ejr.set_dependencies(job_id="job-123", dependencies=[{"foo": "bar"}])
         assert patch_mock.call_count == 1
@@ -1037,9 +925,7 @@ class TestElasticJobRegistry:
             oidc_mock=oidc_mock,
             expected_data={"dependencies": None, "dependency_status": None},
         )
-        patch_mock = requests_mock.patch(
-            f"{self.EJR_API_URL}/jobs/job-123", json=handler
-        )
+        patch_mock = requests_mock.patch(f"{self.EJR_API_URL}/jobs/job-123", json=handler)
 
         ejr.remove_dependencies(job_id="job-123")
         assert patch_mock.call_count == 1
@@ -1049,33 +935,21 @@ class TestElasticJobRegistry:
             oidc_mock=oidc_mock,
             expected_data={"dependency_status": "awaiting"},
         )
-        patch_mock = requests_mock.patch(
-            f"{self.EJR_API_URL}/jobs/job-123", json=handler
-        )
+        patch_mock = requests_mock.patch(f"{self.EJR_API_URL}/jobs/job-123", json=handler)
 
-        ejr.set_dependency_status(
-                job_id="job-123", dependency_status=DEPENDENCY_STATUS.AWAITING
-            )
+        ejr.set_dependency_status(job_id="job-123", dependency_status=DEPENDENCY_STATUS.AWAITING)
         assert patch_mock.call_count == 1
 
     def test_set_proxy_user(self, requests_mock, oidc_mock, ejr):
-        handler = self._handle_patch_jobs(
-            oidc_mock=oidc_mock, expected_data={"proxy_user": "john"}
-        )
-        patch_mock = requests_mock.patch(
-            f"{self.EJR_API_URL}/jobs/job-123", json=handler
-        )
+        handler = self._handle_patch_jobs(oidc_mock=oidc_mock, expected_data={"proxy_user": "john"})
+        patch_mock = requests_mock.patch(f"{self.EJR_API_URL}/jobs/job-123", json=handler)
 
         ejr.set_proxy_user(job_id="job-123", proxy_user="john")
         assert patch_mock.call_count == 1
 
     def test_set_application_id(self, requests_mock, oidc_mock, ejr):
-        handler = self._handle_patch_jobs(
-            oidc_mock=oidc_mock, expected_data={"application_id": "app-456"}
-        )
-        patch_mock = requests_mock.patch(
-            f"{self.EJR_API_URL}/jobs/job-123", json=handler
-        )
+        handler = self._handle_patch_jobs(oidc_mock=oidc_mock, expected_data={"application_id": "app-456"})
+        patch_mock = requests_mock.patch(f"{self.EJR_API_URL}/jobs/job-123", json=handler)
 
         ejr.set_application_id(job_id="job-123", application_id="app-456")
         assert patch_mock.call_count == 1
@@ -1091,33 +965,32 @@ class TestElasticJobRegistry:
 
     def test_set_results_metadata(self, requests_mock, oidc_mock, ejr):
         handler = self._handle_patch_jobs(
-            oidc_mock=oidc_mock, expected_data={
+            oidc_mock=oidc_mock,
+            expected_data={
                 "costs": 22,
                 "usage": {
                     "input_pixel": {"value": 2.5, "unit": "mega-pixel"},
                     "cpu": {"value": 3283, "unit": "cpu-seconds"},
                     "memory": {"value": 8040202, "unit": "mb-seconds"},
-                    "sentinelhub": {"value": 108.33333656191826, "unit": "sentinelhub_processing_unit"}
+                    "sentinelhub": {"value": 108.33333656191826, "unit": "sentinelhub_processing_unit"},
                 },
                 "input_pixel": 2.5,
-                "results_metadata": {
-                    "unique_process_ids": ["load_stac"]
-                },
-            }
+                "results_metadata": {"unique_process_ids": ["load_stac"]},
+            },
         )
-        patch_mock = requests_mock.patch(
-            f"{self.EJR_API_URL}/jobs/job-123", json=handler
-        )
+        patch_mock = requests_mock.patch(f"{self.EJR_API_URL}/jobs/job-123", json=handler)
 
-        ejr.set_results_metadata(job_id="job-123", costs=22,
-                                 usage={
-                                     "input_pixel": {"value": 2.5, "unit": "mega-pixel"},
-                                     "cpu": {"value": 3283, "unit": "cpu-seconds"},
-                                     "memory": {"value": 8040202, "unit": "mb-seconds"},
-                                     "sentinelhub": {"value": 108.33333656191826, "unit": "sentinelhub_processing_unit"}
-                                 },
-                                 results_metadata={"unique_process_ids": ["load_stac"]},
-                                 )
+        ejr.set_results_metadata(
+            job_id="job-123",
+            costs=22,
+            usage={
+                "input_pixel": {"value": 2.5, "unit": "mega-pixel"},
+                "cpu": {"value": 3283, "unit": "cpu-seconds"},
+                "memory": {"value": 8040202, "unit": "mb-seconds"},
+                "sentinelhub": {"value": 108.33333656191826, "unit": "sentinelhub_processing_unit"},
+            },
+            results_metadata={"unique_process_ids": ["load_stac"]},
+        )
         assert patch_mock.call_count == 1
 
     def test_job_id_logging(self, requests_mock, oidc_mock, ejr, caplog):
@@ -1147,9 +1020,7 @@ class TestElasticJobRegistry:
 
         with caplog_with_custom_formatter(caplog=caplog, format=Formatter()):
             with time_machine.travel("2020-01-02 03:04:05+00", tick=False):
-                result = ejr.create_job(
-                    job_id=job_id, process=DUMMY_PROCESS, user_id="john"
-                )
+                result = ejr.create_job(job_id=job_id, process=DUMMY_PROCESS, user_id="john")
                 assert result == {"job_id": job_id}
             with time_machine.travel("2020-01-02 03:04:10+00", tick=False):
                 ejr.set_application_id(job_id=job_id, application_id="app-123")
@@ -1163,22 +1034,22 @@ class TestElasticJobRegistry:
 
         for expected in [
             # Create
-            "openeo_driver.jobregistry.elastic:j-123:EJR creating job_id='j-123' created='2020-01-02T03:04:05Z'",
-            "openeo_driver.jobregistry.elastic:j-123:EJR Request `POST /jobs`: start 2020-01-02 03:04:05",
-            "openeo_driver.jobregistry.elastic:j-123:Doing EJR request `POST https://ejr.test/jobs` params=None headers.keys()=dict_keys(['Authorization'])",
-            "openeo_driver.jobregistry.elastic:j-123:EJR response on `POST /jobs`: 201",
-            "openeo_driver.jobregistry.elastic:j-123:EJR Request `POST /jobs`: end 2020-01-02 03:04:05, elapsed 0:00:00",
+            "openeo_driver.jobregistry.ejr_api_v1:j-123:EJR creating job_id='j-123' created='2020-01-02T03:04:05Z'",
+            "openeo_driver.jobregistry.ejr_api_v1:j-123:EJR Request `POST /jobs`: start 2020-01-02 03:04:05",
+            "openeo_driver.jobregistry.ejr_api_v1:j-123:Doing EJR request `POST https://ejr.test/jobs` params=None headers.keys()=dict_keys(['Authorization'])",
+            "openeo_driver.jobregistry.ejr_api_v1:j-123:EJR response on `POST /jobs`: 201",
+            "openeo_driver.jobregistry.ejr_api_v1:j-123:EJR Request `POST /jobs`: end 2020-01-02 03:04:05, elapsed 0:00:00",
             # set_application_id
-            "openeo_driver.jobregistry.elastic:j-123:EJR update job_id='j-123' data={'application_id': 'app-123'}",
-            "openeo_driver.jobregistry.elastic:j-123:EJR Request `PATCH /jobs/j-123`: start 2020-01-02 03:04:10",
-            "openeo_driver.jobregistry.elastic:j-123:EJR response on `PATCH /jobs/j-123`: 200",
+            "openeo_driver.jobregistry.ejr_api_v1:j-123:EJR update job_id='j-123' data={'application_id': 'app-123'}",
+            "openeo_driver.jobregistry.ejr_api_v1:j-123:EJR Request `PATCH /jobs/j-123`: start 2020-01-02 03:04:10",
+            "openeo_driver.jobregistry.ejr_api_v1:j-123:EJR response on `PATCH /jobs/j-123`: 200",
             # set_status
-            "openeo_driver.jobregistry.elastic:j-123:EJR update job_id='j-123' data={'status': 'running', 'updated': '2020-01-02T03:44:55Z'}",
-            "openeo_driver.jobregistry.elastic:j-123:EJR response on `PATCH /jobs/j-123`: 200",
-            "openeo_driver.jobregistry.elastic:j-123:EJR Request `PATCH /jobs/j-123`: end 2020-01-02 03:44:55, elapsed 0:00:00",
+            "openeo_driver.jobregistry.ejr_api_v1:j-123:EJR update job_id='j-123' data={'status': 'running', 'updated': '2020-01-02T03:44:55Z'}",
+            "openeo_driver.jobregistry.ejr_api_v1:j-123:EJR response on `PATCH /jobs/j-123`: 200",
+            "openeo_driver.jobregistry.ejr_api_v1:j-123:EJR Request `PATCH /jobs/j-123`: end 2020-01-02 03:44:55, elapsed 0:00:00",
             # delete
-            "openeo_driver.jobregistry.elastic:j-123:EJR Request `DELETE /jobs/j-123`: start 2020-01-03 12:00:00",
-            "openeo_driver.jobregistry.elastic:j-123:EJR deleted job_id='j-123'",
+            "openeo_driver.jobregistry.ejr_api_v1:j-123:EJR Request `DELETE /jobs/j-123`: start 2020-01-03 12:00:00",
+            "openeo_driver.jobregistry.ejr_api_v1:j-123:EJR deleted job_id='j-123'",
         ]:
             assert expected in logs
 
@@ -1203,8 +1074,8 @@ class TestElasticJobRegistry:
             ejr.health_check(use_auth=False, log=True)
 
         logs = caplog.text.strip().split("\n")
-        assert "openeo_driver.jobregistry.elastic [job-123] EJR get job data job_id='job-123' user_id='john'" in logs
-        assert "openeo_driver.jobregistry.elastic [None] EJR health check {'ok': 'yep'}" in logs
+        assert "openeo_driver.jobregistry.ejr_api_v1 [job-123] EJR get job data job_id='job-123' user_id='john'" in logs
+        assert "openeo_driver.jobregistry.ejr_api_v1 [None] EJR health check {'ok': 'yep'}" in logs
 
     def test_connection_error_logging(self, requests_mock, oidc_mock, ejr, caplog):
         """Test connection/timeout errors, which happen before any response is received."""

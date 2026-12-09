@@ -36,12 +36,12 @@ from openeo_driver.config import get_backend_config
 from openeo_driver.constants import (
     ITEM_LINK_PROPERTY,
     JOB_STATUS,
+    PARTIAL_JOB_STATUS,
     STAC_EXTENSION,
     STAC_ITEM_MEDIA_TYPE,
 )
 from openeo_driver.datacube import DriverMlModel
 from openeo_driver.errors import FilePathInvalidException, JobNotFinishedException, OpenEOApiException
-from openeo_driver.jobregistry import PARTIAL_JOB_STATUS
 from openeo_driver.users import user_id_b64_encode
 from openeo_driver.util.geometry import BoundingBox
 from openeo_driver.util.stac import sniff_stac_extension_prefix

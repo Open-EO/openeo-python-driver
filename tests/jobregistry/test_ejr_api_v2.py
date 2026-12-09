@@ -1,7 +1,5 @@
-import argparse
 import datetime
 import json
-import shlex
 import urllib.parse
 from decimal import Decimal
 from unittest import mock
@@ -12,10 +10,11 @@ import time_machine
 from openeo.rest.auth.testing import OidcMock
 
 from openeo_driver.errors import JobNotFoundException, OpenEOApiException
-from openeo_driver.jobregistry import ElasticJobRegistry, EjrApiError, EjrApiResponseError
-from openeo_driver.jobregistry_v2 import ElasticJobRegistryV2
+from openeo_driver.jobregistry.ejr import EjrApiError, EjrApiResponseError
+from openeo_driver.jobregistry.ejr_api_v1 import ElasticJobRegistry
+from openeo_driver.jobregistry.ejr_api_v2 import ElasticJobRegistryV2
 from openeo_driver.testing import config_overrides
-from openeo_driver.util.auth import ClientCredentials, ClientAssertionCredentials
+from openeo_driver.util.auth import ClientAssertionCredentials, ClientCredentials
 
 API = "https://ejr.test"
 JOBS = API + "/v2/jobs"
@@ -684,115 +683,6 @@ def test_each_update_reads_current_etag(requests_mock, ejr):
     assert get.call_count == 2
     assert [request.headers["If-Match"] for request in patch.request_history] == [ETAG, next_etag]
     assert all("If-Match" not in request.headers for request in get.request_history)
-
-
-class TestApiVersionSelection:
-    def test_default_is_v1(self):
-        from openeo_driver.jobregistry import build_elastic_job_registry
-
-        registry = build_elastic_job_registry(api_url=API, backend_id="unittests")
-        assert type(registry) is ElasticJobRegistry
-
-    @pytest.mark.parametrize(
-        ["api_version", "expected"],
-        [("v1", ElasticJobRegistry), ("v2", ElasticJobRegistryV2)],
-    )
-    def test_explicit_version(self, api_version, expected):
-        from openeo_driver.jobregistry import build_elastic_job_registry
-
-        registry = build_elastic_job_registry(api_url=API, backend_id="unittests", api_version=api_version)
-        assert type(registry) is expected
-
-    def test_opt_in_through_config(self):
-        from openeo_driver.jobregistry import build_elastic_job_registry
-
-        with config_overrides(ejr_api_version="v2"):
-            assert type(build_elastic_job_registry(api_url=API, backend_id="unittests")) is ElasticJobRegistryV2
-            # Explicit argument takes precedence over config
-            assert type(build_elastic_job_registry(api_url=API, backend_id="u", api_version="v1")) is ElasticJobRegistry
-
-    def test_kwargs_are_passed(self):
-        from openeo_driver.jobregistry import build_elastic_job_registry
-
-        registry = build_elastic_job_registry(
-            api_url=API, backend_id="unittests", api_version="v2", preserialize_process=True
-        )
-        assert registry._preserialize_process is True
-        assert registry.backend_id == "unittests"
-
-    def test_invalid_version(self):
-        from openeo_driver.jobregistry import build_elastic_job_registry
-
-        with pytest.raises(ValueError, match="Unsupported EJR API version 'v3'"):
-            build_elastic_job_registry(api_url=API, backend_id="unittests", api_version="v3")
-
-    def test_invalid_config_version(self):
-        from openeo_driver.config import OpenEoBackendConfig
-
-        with pytest.raises(ValueError):
-            OpenEoBackendConfig(ejr_api_version="v3")
-
-    @pytest.mark.parametrize(
-        ["environ", "expected"],
-        [
-            ({}, ElasticJobRegistry),
-            ({"OPENEO_EJR_API_VERSION": ""}, ElasticJobRegistry),
-            ({"OPENEO_EJR_API_VERSION": "v1"}, ElasticJobRegistry),
-            ({"OPENEO_EJR_API_VERSION": "v2"}, ElasticJobRegistryV2),
-        ],
-    )
-    def test_cli(self, environ, expected):
-        from openeo_driver.jobregistry import CliApp
-
-        app = CliApp(environ={"OPENEO_EJR_API": API, **environ})
-        registry = app._get_job_registry(
-            setup_auth=False, cli_args=argparse.Namespace(backend_id="unittests", show_curl=False)
-        )
-        assert type(registry) is expected
-
-
-class TestCliListUser:
-    def _run(self, registry, *args):
-        from openeo_driver.jobregistry import CliApp
-
-        app = CliApp(environ={})
-        with mock.patch("sys.argv", ["jobregistry", "list-user", "john", *args]):
-            with mock.patch.object(app, "_get_job_registry", return_value=registry):
-                app.main()
-
-    def test_next_page_with_printed_cursor(self, requests_mock, ejr, capsys):
-        listing = requests_mock.post(
-            JOBS + "/user",
-            [{"json": {"jobs": [JOB], "next_page": CONTINUATION}}, {"json": {"jobs": [], "next_page": None}}],
-        )
-        self._run(ejr, "--limit", "1")
-        (line,) = [l for l in capsys.readouterr().out.splitlines() if l.startswith("Next page: ")]
-        self._run(ejr, *shlex.split(line[len("Next page: ") :]))
-        assert listing.last_request.json()["next_page"] == CONTINUATION
-        assert "Next page: " not in capsys.readouterr().out
-
-    @pytest.mark.parametrize(
-        ["api_version", "args", "message"],
-        [
-            ("v2", ["--limit", "10", "--page", "1"], "--page is not supported"),
-            ("v2", ["--cursor", "{}"], "--cursor requires --limit"),
-            ("v1", ["--limit", "10", "--cursor", "{}"], "--cursor is not supported"),
-            ("v1", ["--page", "1"], "--page requires --limit"),
-        ],
-    )
-    def test_invalid_pagination_options(self, api_version, args, message):
-        from openeo_driver.jobregistry import build_elastic_job_registry
-
-        registry = build_elastic_job_registry(api_url=API, backend_id="unittests", api_version=api_version)
-        with pytest.raises(ValueError, match=message):
-            self._run(registry, *args)
-
-    def test_v1_page(self, requests_mock, oidc_mock):
-        search = requests_mock.post(API + "/jobs/search/paginated", json={"jobs": [], "pagination": {}})
-        registry = ElasticJobRegistry(api_url=API, backend_id="unittests")
-        registry.setup_auth_oidc_client_credentials(ClientCredentials("https://oidc.test", "ejrclient", "secret"))
-        self._run(registry, "--limit", "10", "--page", "2")
-        assert search.last_request.qs["page"] == ["2"]
 
 
 def test_client_assertion_auth(requests_mock, tmp_path):
