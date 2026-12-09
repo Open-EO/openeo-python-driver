@@ -154,9 +154,10 @@ def _extract_load_parameters(env: EvalEnv, source_id: SourceId) -> LoadParameter
                     collection_id=collection_id, env=env
                 )
 
-                if "pixel_buffer" in constraint:
-                    buffer = constraint["pixel_buffer"]["buffer_size"]
-
+                buffer = constraint.get("pixel_buffer", {}).get("buffer_size")
+                # Skip zero buffers (e.g. `apply_neighborhood` without overlap): reprojecting
+                # to the target CRS for nothing would make the extent grow in `spatial_extent_union`.
+                if buffer and any(b > 0 for b in buffer):
                     if (target_crs is not None) and target_resolution:
                         bbox = BoundingBox.from_dict(extent, default_crs=4326)
                         extent = bbox.reproject(target_crs).as_dict()

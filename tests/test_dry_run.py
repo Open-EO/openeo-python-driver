@@ -2755,6 +2755,55 @@ def test_resampling_masking(dry_run_env, dry_run_tracer):
 
 
 
+def test_global_extent_zero_pixel_buffer_no_reprojection_roundtrip(dry_run_env, dry_run_tracer):
+    """
+    A zero pixel buffer (`apply_neighborhood` without overlap) on a collection in another CRS (EPSG:4326)
+    should not enlarge the global extent through a 3035 -> 4326 -> 3035 reprojection roundtrip.
+    """
+    bbox = {"west": 2740000, "south": 2040000, "east": 2760000, "north": 2060000, "crs": "EPSG:3035"}
+    pg = {
+        "lc1": {"process_id": "load_collection", "arguments": {"id": "S2_FOOBAR", "bands": ["B02"]}},
+        "resample1": {
+            "process_id": "resample_spatial",
+            "arguments": {"data": {"from_node": "lc1"}, "projection": 3035, "resolution": 10},
+        },
+        "lc2": {"process_id": "load_collection", "arguments": {"id": "PROBAV_L3_S10_TOC_NDVI_333M_V2"}},
+        "merge1": {
+            "process_id": "merge_cubes",
+            "arguments": {"cube1": {"from_node": "resample1"}, "cube2": {"from_node": "lc2"}},
+        },
+        "filterbbox1": {"process_id": "filter_bbox", "arguments": {"data": {"from_node": "merge1"}, "extent": bbox}},
+        "applyneighborhood1": {
+            "process_id": "apply_neighborhood",
+            "arguments": {
+                "data": {"from_node": "filterbbox1"},
+                "size": [
+                    {"dimension": "x", "value": 128, "unit": "px"},
+                    {"dimension": "y", "value": 128, "unit": "px"},
+                ],
+                "overlap": [{"dimension": "x", "value": 0, "unit": "px"}, {"dimension": "y", "value": 0, "unit": "px"}],
+                "process": {
+                    "process_graph": {
+                        "absolute1": {
+                            "process_id": "absolute",
+                            "arguments": {"x": {"from_parameter": "data"}},
+                            "result": True,
+                        }
+                    }
+                },
+            },
+            "result": True,
+        },
+    }
+    evaluate(pg, env=dry_run_env)
+    source_constraints = dry_run_tracer.get_source_constraints(merge=True)
+    assert all(c["pixel_buffer"] == {"buffer_size": [0.0, 0.0]} for _, c in source_constraints)
+
+    dry_run_env = dry_run_env.push({ENV_SOURCE_CONSTRAINTS: source_constraints})
+    loadparams = _extract_load_parameters(dry_run_env, source_constraints[0][0])
+    assert loadparams.global_extent == bbox
+
+
 def test_complex_extract_load_stac(dry_run_env, dry_run_tracer):
     pg = load_json("pg/1.0/complex_load_stac.json")
     save_result = evaluate(pg, env=dry_run_env)
