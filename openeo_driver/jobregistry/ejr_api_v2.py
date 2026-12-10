@@ -2,23 +2,22 @@
 
 import datetime
 import json
+import logging
 from typing import Dict, List, Optional, Tuple, Union
 
-import reretry
 import requests
+import reretry
 from openeo.util import TimingLogger, rfc3339, url_join
 
 from openeo_driver.backend import JobListing
 from openeo_driver.config import get_backend_config
 from openeo_driver.errors import JobNotFoundException, OpenEOApiException
-from openeo_driver.jobregistry import (
-    ElasticJobRegistry,
-    EjrApiError,
-    EjrApiResponseError,
-    JobDict,
-    ejr_job_info_to_metadata,
-)
+from openeo_driver.jobregistry.common import JobDict
+from openeo_driver.jobregistry.ejr import EjrApiError, EjrApiResponseError, ejr_job_info_to_metadata
+from openeo_driver.jobregistry.ejr_api_v1 import ElasticJobRegistry
 from openeo_driver.util.logging import ExtraLoggingFilter
+
+_log = logging.getLogger(__name__)
 
 
 class ElasticJobRegistryV2(ElasticJobRegistry):
@@ -59,7 +58,7 @@ class ElasticJobRegistryV2(ElasticJobRegistry):
         headers = {"Authorization": f"Bearer {self._access_token_helper.get_access_token()}"}
         if etag is not None:
             headers["If-Match"] = etag
-        with TimingLogger(logger=self._log.debug, title=f"EJR Request `{method} {path}`"):
+        with TimingLogger(logger=_log.debug, title=f"EJR Request `{method} {path}`"):
 
             def do_request():
                 return self._session.request(
@@ -71,7 +70,7 @@ class ElasticJobRegistryV2(ElasticJobRegistry):
                 )
 
             if self._debug_show_curl:
-                self._log.debug(
+                _log.debug(
                     "Equivalent curl command: %s",
                     self._as_curl(method=method, url=url, data=data, headers=headers),
                 )
@@ -81,20 +80,20 @@ class ElasticJobRegistryV2(ElasticJobRegistry):
                     response = reretry.retry_call(
                         do_request,
                         exceptions=requests.exceptions.RequestException,
-                        logger=self._log,
+                        logger=_log,
                         **get_backend_config().ejr_retry_settings,
                     )
                 else:
                     response = do_request()
                 if response.status_code == 401:
-                    self._log.warning("EJR request got 401; invalidating token cache and retrying with fresh token")
+                    _log.warning("EJR request got 401; invalidating token cache and retrying with fresh token")
                     self._access_token_helper.invalidate_cache()
                     headers["Authorization"] = f"Bearer {self._access_token_helper.get_access_token()}"
                     response = do_request()
             except Exception as exc:
-                self._log.exception(f"Failed to do EJR API request `{method} {url}`: {exc!r}")
+                _log.exception(f"Failed to do EJR API request `{method} {url}`: {exc!r}")
                 raise EjrApiError(f"Failed to do EJR API request `{method} {url}`") from exc
-            self._log.debug(f"EJR response on `{method} {path}`: {response.status_code!r}")
+            _log.debug(f"EJR response on `{method} {path}`: {response.status_code!r}")
             if response.status_code != expected_status:
                 raise EjrApiResponseError.from_response(response)
             return response
@@ -119,7 +118,7 @@ class ElasticJobRegistryV2(ElasticJobRegistry):
                 raise JobNotFoundException(job_id=job_id)
             if user_id is not None and job.get("user_id") != user_id:
                 # Like the legacy API (which filters on user server-side): don't reveal existence of other user's job
-                self._log.warning(f"EJR job {job_id=} does not belong to {user_id=}")
+                _log.warning(f"EJR job {job_id=} does not belong to {user_id=}")
                 raise JobNotFoundException(job_id=job_id)
             etag = response.headers.get("ETag")
             if require_etag and not etag:
@@ -152,14 +151,14 @@ class ElasticJobRegistryV2(ElasticJobRegistry):
             except EjrApiResponseError as exc:
                 if exc.status_code != 412 or attempt >= self._PRECONDITION_FAILED_ATTEMPTS:
                     raise
-                self._log.warning(
+                _log.warning(
                     f"EJR {method} {job_id=} got 412 (job changed concurrently),"
                     f" retrying with fresh ETag (attempt {attempt}/{self._PRECONDITION_FAILED_ATTEMPTS})"
                 )
 
     def _update(self, job_id: str, data: dict) -> JobDict:
         with ExtraLoggingFilter.with_extra_logging(job_id=job_id):
-            self._log.info(f"EJR update {job_id=} {data=}")
+            _log.info(f"EJR update {job_id=} {data=}")
             return self._conditional_write("PATCH", job_id, data=data).json()
 
     def delete_job(self, job_id: str, *, user_id: Optional[str] = None, verify_deletion: bool = True) -> None:
@@ -170,7 +169,7 @@ class ElasticJobRegistryV2(ElasticJobRegistry):
                 if exc.status_code == 404:
                     raise JobNotFoundException(job_id=job_id) from exc
                 raise
-            self._log.info(f"EJR deleted {job_id=}")
+            _log.info(f"EJR deleted {job_id=}")
             if verify_deletion:
                 self._verify_job_existence(job_id=job_id, user_id=user_id, exists=False)
 
