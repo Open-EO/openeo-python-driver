@@ -99,10 +99,10 @@ class OpenEoBackendConfig(_ConfigBase):
 
     """
     Elastic Job Registry (EJR) API version to use
-    (see `openeo_driver.jobregistry.get_elastic_job_registry_class`):
+    (see `openeo_driver.jobregistry.build_elastic_job_registry`):
     - "v1" (default): legacy EJR API (`/jobs` with Elasticsearch-style queries)
     - "v2": opt-in EJR jobs-v2 domain API (`/v2/jobs`),
-      see `openeo_driver.jobregistry_v2.ElasticJobRegistryV2`
+      see `openeo_driver.jobregistry.ElasticJobRegistryV2`
     """
     ejr_api_version: str = attrs.field(default="v1", validator=attrs.validators.in_(["v1", "v2"]))
 
