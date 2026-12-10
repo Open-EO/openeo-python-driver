@@ -48,6 +48,7 @@ and start a new "In Progress" section above it.
 - `ElasticJobRegistryV2`: reject a zero page size instead of treating it as an unbounded listing ([#570](https://github.com/Open-EO/openeo-python-driver/pull/570))
 - Elastic Job Registry (v1 and v2 clients): support authentication with a JWT client assertion (`ClientAssertionCredentials`) instead of a client secret, e.g. for workload identity federation. Built by `get_ejr_credentials_from_env()` from the `OPENEO_EJR_OIDC_TOKEN_URL`, `OPENEO_EJR_OIDC_CLIENT_ID`, `OPENEO_EJR_OIDC_SCOPE` and `OPENEO_EJR_OIDC_CLIENT_ASSERTION_FILE` env vars; handled by `ClientCredentialsAccessTokenHelper` ([#570](https://github.com/Open-EO/openeo-python-driver/pull/570))
 - Reorganize job registry code into `openeo_driver.jobregistry` subpackage ([#570](https://github.com/Open-EO/openeo-python-driver/pull/570))
+- Breaking change: batch job result assets (as returned by `BatchJobs.get_result_metadata`/`get_result_assets`) must now specify their path relative to the job's results with a `file:local_path` property (`BatchJobs.ASSET_LOCAL_PATH`), unless they have a public href. This path (instead of the asset key) is now used for asset download URLs and is exposed on the assets of the batch job results. Asset keys are no longer assumed to be file names. If multiple assets share the requested `file:local_path`, the first one is served. ([Open-EO/openeo-geopyspark-driver#1528](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1528))
 
 
 ## 0.141.0
