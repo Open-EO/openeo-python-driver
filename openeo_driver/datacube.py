@@ -851,6 +851,11 @@ class DriverVectorCube:
                 raise ProcessGraphInvalidException(
                     message="Vector cube `apply_dimension` process does not reference `data` parameter."
                 )
+            from openeo_driver.processgraph.registry import ENV_DRY_RUN_TRACER
+            dry_run_tracer = env.get(ENV_DRY_RUN_TRACER)
+            if env.get("validation", False) or dry_run_tracer:
+                return self
+
             if (
                 dimension == self.DIM_GEOMETRY
                 or (dimension in {self.DIM_BANDS, self.DIM_PROPERTIES}.intersection(self.get_dimension_names()))
