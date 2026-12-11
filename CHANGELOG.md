@@ -23,6 +23,7 @@ and start a new "In Progress" section above it.
 
 ## In progress: 0.142.0
 
+- Move audience-based logging (`AudienceLoggingFilter`, `UserFacingLogger`, `DeveloperLogger`, `user_facing_log_context`, ...) from openeo-geopyspark-driver to `openeo_driver.util.logging`; `get_logging_config` now adds the `AudienceLoggingFilter` to all JSON handlers ([#577](https://github.com/Open-EO/openeo-python-driver/issues/577))
 - Add `openeo_driver.integrations.azure.asset_urls.AzureBlobSasAssetUrls`, an `asset_url` implementation that gives batch job result assets stored in Azure Blob Storage direct, read-only SAS URLs (user delegation SAS with credentials from the environment, e.g. AKS workload identity, or signed with a storage account key), so clients download them from Azure instead of through the web app. Requires the new `azure` extra. ([openeo-geopyspark-driver#1975](https://github.com/Open-EO/openeo-geopyspark-driver/pull/1975))
 - Support non-standard `audience` query parameter on `GET /jobs/{job_id}/logs` (e.g. `all` to include developer-only logs), passed to `BatchJobs.get_log_entries` ([openeo-geotrellis-extensions#872](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/872))
 - Add `resample_cube_temporal` process (`DriverDataCube.resample_cube_temporal`, dry-run support, validation of `dimension`/`valid_within`)
@@ -42,6 +43,11 @@ and start a new "In Progress" section above it.
 - `export_workspace`: support not merging `derived_from` links into a STAC Collection. ([Open-EO/openeo-geopyspark-driver#1922](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1922))
 - Require `openeo-python-client>=0.55.0` for `CubeMetadata.has_spatial_dimensions`.
 - `export_workspace`: speed up merging `derived_from` links into a large existing STAC Collection.
+- Improve handling of "full 360 longitude span" handling in `BoundingBox` and `normalize_west_east_longitude` ([Open-EO/openeo-geopyspark-driver#1974](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1974))
+- Add an opt-in `ElasticJobRegistryV2` client for the EJR `/v2/jobs` API, with dedicated user/active/cleanup listings, structured `next_page` continuations encoded in cursor links, and ETag-based conditional updates and deletions, alongside the unchanged legacy client. The legacy v1 API stays the default: opt in to v2 through the `ejr_api_version="v2"` backend config setting, the `api_version` argument of the new `build_elastic_job_registry()` factory, or the `OPENEO_EJR_API_VERSION=v2` env var for the `jobregistry` CLI.
+- `ElasticJobRegistryV2`: reject a zero page size instead of treating it as an unbounded listing ([#570](https://github.com/Open-EO/openeo-python-driver/pull/570))
+- Elastic Job Registry (v1 and v2 clients): support authentication with a JWT client assertion (`ClientAssertionCredentials`) instead of a client secret, e.g. for workload identity federation. Built by `get_ejr_credentials_from_env()` from the `OPENEO_EJR_OIDC_TOKEN_URL`, `OPENEO_EJR_OIDC_CLIENT_ID`, `OPENEO_EJR_OIDC_SCOPE` and `OPENEO_EJR_OIDC_CLIENT_ASSERTION_FILE` env vars; handled by `ClientCredentialsAccessTokenHelper` ([#570](https://github.com/Open-EO/openeo-python-driver/pull/570))
+- Reorganize job registry code into `openeo_driver.jobregistry` subpackage ([#570](https://github.com/Open-EO/openeo-python-driver/pull/570))
 - Support millisecond shifts and preserve fractional seconds and numeric time zone offsets in `date_shift` ([#75](https://github.com/Open-EO/openeo-python-driver/issues/75)).
 
 
