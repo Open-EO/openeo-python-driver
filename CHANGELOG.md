@@ -49,6 +49,7 @@ and start a new "In Progress" section above it.
 - Elastic Job Registry (v1 and v2 clients): support authentication with a JWT client assertion (`ClientAssertionCredentials`) instead of a client secret, e.g. for workload identity federation. Built by `get_ejr_credentials_from_env()` from the `OPENEO_EJR_OIDC_TOKEN_URL`, `OPENEO_EJR_OIDC_CLIENT_ID`, `OPENEO_EJR_OIDC_SCOPE` and `OPENEO_EJR_OIDC_CLIENT_ASSERTION_FILE` env vars; handled by `ClientCredentialsAccessTokenHelper` ([#570](https://github.com/Open-EO/openeo-python-driver/pull/570))
 - Reorganize job registry code into `openeo_driver.jobregistry` subpackage ([#570](https://github.com/Open-EO/openeo-python-driver/pull/570))
 - `AggregatePolygonResultCSV` and `AggregatePolygonSpatialResult`: add a `_stats_dataframe()` hook to provide the aggregated statistics from another source than CSV files (e.g. Parquet or memory). `AggregatePolygonResultCSV.get_data` now also handles integer feature indices other than `int64`, and `AggregatePolygonSpatialResult.to_geoparquet` no longer modifies the geometries of the regions ([Open-EO/openeo-geotrellis-extensions#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671))
+- Return HTTP 424 with the last error log when requesting results of a failed batch job ([#231](https://github.com/Open-EO/openeo-python-driver/issues/231)).
 
 
 ## 0.141.0

@@ -1842,6 +1842,66 @@ class TestBatchJobs:
             resp = api.get("/jobs/07024ee9-7847-4b8a-b260-6c879a2b3cdc/results?partial=false", headers=self.AUTH_HEADER)
         resp.assert_error(400, "JobNotFinished")
 
+    @pytest.mark.parametrize("backend_config_overrides", [{"url_signer": UrlSigner(secret="test-secret")}])
+    @pytest.mark.parametrize("signed", [False, True])
+    @pytest.mark.parametrize("query", ["", "?partial=false"])
+    def test_get_job_results_failed(self, api, backend_config, signed, query):
+        job_id = "07024ee9-7847-4b8a-b260-6c879a2b3cdc"
+        last_error = {
+            "id": "error-2",
+            "level": "error",
+            "code": "ProcessParameterInvalid",
+            "message": "No data available for the requested extent.",
+            "time": "2026-01-01T12:00:00Z",
+            "path": ["loadcollection1"],
+        }
+        logs = [
+            {"id": "error-1", "level": "error", "message": "Earlier failure"},
+            last_error,
+            {"id": "info-3", "level": "info", "message": "Cleanup completed"},
+            {"id": "error-4", "level": "error", "message": "Developer details", "audience": "developer"},
+        ]
+        path = f"/jobs/{job_id}/results"
+        headers = self.AUTH_HEADER
+        if signed:
+            signature = backend_config.url_signer.sign_job_results(job_id=job_id, user_id=TEST_USER, expires=None)
+            path += f"/TXIuVGVzdA==/{signature}"
+            headers = {}
+        with self._fresh_job_registry(), mock.patch.dict(dummy_backend.DummyBatchJobs._custom_job_logs, {job_id: logs}):
+            dummy_backend.DummyBatchJobs._update_status(job_id=job_id, user_id=TEST_USER, status="error")
+            resp = api.get(path + query, headers=headers)
+        assert resp.assert_status_code(424).json == last_error
+
+    @pytest.mark.parametrize(
+        "logs",
+        [[], [{"id": "info-1", "level": "info", "message": "Started"}], [RuntimeError("Log storage unavailable")]],
+    )
+    def test_get_job_results_failed_without_error_log(self, api, logs):
+        job_id = "07024ee9-7847-4b8a-b260-6c879a2b3cdc"
+        with self._fresh_job_registry(), mock.patch.dict(dummy_backend.DummyBatchJobs._custom_job_logs, {job_id: logs}):
+            dummy_backend.DummyBatchJobs._update_status(job_id=job_id, user_id=TEST_USER, status="error")
+            resp = api.get(f"/jobs/{job_id}/results", headers=self.AUTH_HEADER)
+        assert resp.assert_status_code(424).json == {
+            "id": dirty_equals.IsStr(regex="r-.+"),
+            "level": "error",
+            "message": f"Batch job {job_id!r} failed.",
+        }
+
+    def test_get_job_results_failed_legacy_log_backend(self, api, monkeypatch):
+        job_id = "07024ee9-7847-4b8a-b260-6c879a2b3cdc"
+        last_error = {"id": "error-1", "level": "error", "message": "No input data"}
+
+        def get_log_entries(self, job_id, *, user_id, offset=None, level="info"):
+            assert user_id == TEST_USER
+            assert level == "error"
+            yield last_error
+
+        monkeypatch.setattr(dummy_backend.DummyBatchJobs, "get_log_entries", get_log_entries)
+        with self._fresh_job_registry():
+            dummy_backend.DummyBatchJobs._update_status(job_id=job_id, user_id=TEST_USER, status="error")
+            resp = api.get(f"/jobs/{job_id}/results", headers=self.AUTH_HEADER)
+        assert resp.assert_status_code(424).json == last_error
+
     @pytest.mark.parametrize(
         ["job_status", "expected_openeo_status"],
         [
