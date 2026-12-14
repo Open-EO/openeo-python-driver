@@ -1044,11 +1044,7 @@ def register_views_batch_jobs(
             assets = list(result_metadata.assets.values())
 
         # Asset keys are just identifiers: look up the asset by its path relative to the job's results instead.
-        matching_assets = [
-            asset
-            for asset in assets
-            if not asset.get(BatchJobs.ASSET_PUBLIC_HREF) and asset.get(BatchJobs.ASSET_LOCAL_PATH) == filename
-        ]
+        matching_assets = [asset for asset in assets if asset.get(BatchJobs.ASSET_LOCAL_PATH) == filename]
         result: Optional[dict] = matching_assets[0] if matching_assets else None
 
         if result is None and not result_metadata.items:
