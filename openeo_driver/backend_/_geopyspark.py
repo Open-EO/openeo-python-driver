@@ -667,9 +667,6 @@ def get_item_metadata_doc(
 
 
 def _get_job_result_item(*, batch_jobs: BatchJobs, job_id: str, item_id: str, user_id: str) -> dict:
-    if item_id == DriverMlModel.METADATA_FILE_NAME:
-        return _download_ml_model_metadata(batch_jobs=batch_jobs, job_id=job_id, file_name=item_id, user_id=user_id)
-
     results = batch_jobs.get_result_assets(job_id=job_id, user_id=user_id)
 
     assets_for_item_id = {
@@ -680,6 +677,9 @@ def _get_job_result_item(*, batch_jobs: BatchJobs, job_id: str, item_id: str, us
         raise AssertionError(f"expected exactly 1 asset with key {item_id}. Got {len(assets_for_item_id)}")
 
     asset_key, asset_metadata = next(iter(assets_for_item_id.items()))
+
+    if asset_metadata.get(BatchJobs.ASSET_LOCAL_PATH) == DriverMlModel.METADATA_FILE_NAME:
+        return _download_ml_model_metadata(batch_jobs=batch_jobs, job_id=job_id, file_name=item_id, user_id=user_id)
 
     job_info = batch_jobs.get_job_info(job_id, user_id)
 
