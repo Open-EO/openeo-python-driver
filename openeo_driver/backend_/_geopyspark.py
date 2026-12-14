@@ -440,7 +440,7 @@ def _asset_object(
 
     result_dict = dict_no_none(
         {
-            "title": asset_metadata.get("title", local_path or asset_key),
+            "title": asset_metadata.get("title", asset_key),
             "href": public_href
             or get_backend_config().asset_url.build_url(
                 asset_metadata=asset_metadata, local_path=local_path, job_id=job_id, user_id=user_id
