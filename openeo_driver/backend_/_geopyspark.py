@@ -431,7 +431,7 @@ def _asset_object(
         return nodata
 
     public_href = asset_metadata.get(BatchJobs.ASSET_PUBLIC_HREF)
-    local_path = asset_metadata.get(BatchJobs.ASSET_LOCAL_PATH)
+    local_path: Optional[str] = asset_metadata.get(BatchJobs.ASSET_LOCAL_PATH)
     if not local_path and not public_href:
         raise InternalException(f"Job {job_id!r} result asset {asset_key!r} lacks {BatchJobs.ASSET_LOCAL_PATH!r}")
 
@@ -456,7 +456,7 @@ def _asset_object(
             "data_type": data_type_value if stac11 else None,
         }
     )
-    if (local_path or asset_key).endswith(".model"):
+    if local_path and local_path.endswith(".model"):
         # Machine learning models.
         return result_dict
     bands = asset_metadata.get("bands")
