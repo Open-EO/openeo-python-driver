@@ -678,8 +678,10 @@ def _get_job_result_item(*, batch_jobs: BatchJobs, job_id: str, item_id: str, us
 
     asset_key, asset_metadata = next(iter(assets_for_item_id.items()))
 
-    if asset_metadata.get(BatchJobs.ASSET_LOCAL_PATH) == DriverMlModel.METADATA_FILE_NAME:
-        return _download_ml_model_metadata(batch_jobs=batch_jobs, job_id=job_id, file_name=item_id, user_id=user_id)
+    if asset_metadata.get("ml_model_metadata"):
+        return _download_ml_model_metadata(
+            batch_jobs=batch_jobs, job_id=job_id, file_name=DriverMlModel.METADATA_FILE_NAME, user_id=user_id
+        )
 
     job_info = batch_jobs.get_job_info(job_id, user_id)
 
@@ -753,7 +755,7 @@ def _get_job_result_item(*, batch_jobs: BatchJobs, job_id: str, item_id: str, us
 
 
 def _get_job_result_item11(*, batch_jobs: BatchJobs, job_id, item_id, user_id) -> dict:
-    if item_id == DriverMlModel.METADATA_FILE_NAME:
+    if item_id == DriverMlModel.METADATA_FILE_NAME:  # TODO: won't be hit?
         return _download_ml_model_metadata(batch_jobs=batch_jobs, job_id=job_id, file_name=item_id, user_id=user_id)
 
     metadata = batch_jobs.get_result_metadata(job_id=job_id, user_id=user_id)
