@@ -179,7 +179,7 @@ def _list_job_results_stac11(
 
     item_assets = {}
     assets = {}
-    for item_key, item_metadata in result_metadata.items.items():
+    for item_id, item_metadata in result_metadata.items.items():
         for asset_key, asset_metadata in item_metadata.get("assets", {}).items():
             asset_object = _asset_object(
                 job_id=job_id,
@@ -189,7 +189,7 @@ def _list_job_results_stac11(
                 job_info=job_info,
                 stac11=True,
             )
-            assets[item_key + "_" + asset_key] = asset_object
+            assets[item_id + "_" + asset_key] = asset_object
             item_asset = dict_no_none(
                 {
                     "type": asset_object.get("type"),
