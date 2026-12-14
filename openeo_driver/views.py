@@ -1066,6 +1066,7 @@ def register_views_batch_jobs(
 
         if result is None:
             raise OpenEOApiException(
+                # TODO: non-standard error code, return general NotFound?
                 status_code=404, code="JobAssetNotFound", message=f"Job asset {filename!r} was not found"
             )
 
