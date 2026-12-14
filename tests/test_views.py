@@ -3557,6 +3557,7 @@ class TestBatchJobs:
                     'roles': ['data'],
                     'type': 'image/tiff; application=geotiff',
                     'title': 'openEO_20231231T214100Z.tif',
+                    "file:local_path": "openEO_20231231T214100Z.tif",
                     "bands": [
                         {
                             "name": "LST",
