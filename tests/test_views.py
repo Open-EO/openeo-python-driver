@@ -128,11 +128,11 @@ def api120(client) -> ApiTester:
 class DummyDirectS3Assets(AssetUrl):
     S3_ENDPOINT = "https://s3.oeo.test"
 
-    def build_url(self, asset_metadata: dict, asset_name: str, job_id: str, user_id: str) -> str:
+    def build_url(self, asset_metadata: dict, local_path: str, job_id: str, user_id: str) -> str:
         href = asset_metadata.get("href", "")
         if href.startswith("s3://"):
             return href.replace("s3://", f"{self.S3_ENDPOINT}/")
-        return super().build_url(asset_metadata=asset_metadata, asset_name=asset_name, job_id=job_id, user_id=user_id)
+        return super().build_url(asset_metadata=asset_metadata, local_path=local_path, job_id=job_id, user_id=user_id)
 
 
 def api_from_backend_implementation(

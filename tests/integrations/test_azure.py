@@ -45,9 +45,7 @@ def blob_service_client():
 
 
 def _build_url(asset_urls: AzureBlobSasAssetUrls, href: str) -> str:
-    return asset_urls.build_url(
-        asset_metadata={"href": href}, asset_name="openEO.tif", job_id="j-123", user_id="john"
-    )
+    return asset_urls.build_url(asset_metadata={"href": href}, local_path="openEO.tif", job_id="j-123", user_id="john")
 
 
 def test_sas_url_with_account_key():
@@ -164,14 +162,14 @@ def test_other_hrefs_get_default_url(href):
     with mock.patch.object(AssetUrl, "build_url", return_value="default-url") as default_build_url:
         assert _build_url(asset_urls, href) == "default-url"
     default_build_url.assert_called_once_with(
-        asset_metadata={"href": href}, asset_name="openEO.tif", job_id="j-123", user_id="john"
+        asset_metadata={"href": href}, local_path="openEO.tif", job_id="j-123", user_id="john"
     )
 
 
 def test_no_href_gets_default_url():
     asset_urls = AzureBlobSasAssetUrls(containers=[CONTAINER], account_keys={"acc": ACCOUNT_KEY})
     with mock.patch.object(AssetUrl, "build_url", return_value="default-url"):
-        url = asset_urls.build_url(asset_metadata={}, asset_name="openEO.tif", job_id="j-123", user_id="john")
+        url = asset_urls.build_url(asset_metadata={}, local_path="openEO.tif", job_id="j-123", user_id="john")
     assert url == "default-url"
 
 

@@ -90,13 +90,13 @@ class AzureBlobSasAssetUrls(AssetUrl):
         self._user_delegation_keys: Dict[str, Any] = {}
         self._lock = threading.Lock()
 
-    def build_url(self, *, asset_metadata: dict, asset_name: str, job_id: str, user_id: str) -> str:
+    def build_url(self, *, asset_metadata: dict, local_path: str, job_id: str, user_id: str) -> str:
         href = asset_metadata.get("href")
         match = self._match(href) if isinstance(href, str) else None
         if match:
             container, blob_name = match
             return self._sas_url(container, blob_name)
-        return super().build_url(asset_metadata=asset_metadata, asset_name=asset_name, job_id=job_id, user_id=user_id)
+        return super().build_url(asset_metadata=asset_metadata, local_path=local_path, job_id=job_id, user_id=user_id)
 
     def _match(self, href: str) -> Optional[Tuple[_Container, str]]:
         """Container and (unquoted) blob name of an href in one of the configured containers."""

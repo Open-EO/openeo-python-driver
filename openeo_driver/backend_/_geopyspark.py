@@ -443,7 +443,7 @@ def _asset_object(
             "title": asset_metadata.get("title", local_path or asset_key),
             "href": public_href
             or get_backend_config().asset_url.build_url(
-                asset_metadata=asset_metadata, asset_name=local_path, job_id=job_id, user_id=user_id
+                asset_metadata=asset_metadata, local_path=local_path, job_id=job_id, user_id=user_id
             ),
             "type": asset_metadata.get("type", asset_metadata.get("media_type", "application/octet-stream")),
             "roles": asset_metadata.get("roles", ["data"]),
@@ -624,7 +624,7 @@ def _auxiliary_link(exposable_link: dict, *, job_id: str, user_id: str) -> dict:
         # TODO: asset.build_url is made for assets, but not aux links, right?
         href = get_backend_config().asset_url.build_url(
             asset_metadata={"href": exposable_link["href"]},  # TODO: clean up this hack to support s3proxy
-            asset_name=auxiliary_filename,
+            local_path=auxiliary_filename,
             job_id=job_id,
             user_id=user_id,
         )
@@ -857,7 +857,7 @@ def _download_ml_model_metadata(*, batch_jobs: BatchJobs, job_id: str, file_name
         if not asset["href"].startswith("http"):
             asset_file_name = Path(asset["href"]).name
             asset["href"] = get_backend_config().asset_url.build_url(
-                asset_metadata=asset, asset_name=asset_file_name, job_id=job_id, user_id=user_id
+                asset_metadata=asset, local_path=asset_file_name, job_id=job_id, user_id=user_id
             )
     stac_item = {
         "stac_version": ml_model_metadata.get("stac_version", "1.0.0"),
