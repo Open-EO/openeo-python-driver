@@ -5,12 +5,14 @@ from unittest import mock
 
 import geopandas as gpd
 import numpy as np
+import pandas as pd
 import pytest
 from shapely.geometry import GeometryCollection, Polygon
 import dirty_equals
 
 from openeo.metadata import CollectionMetadata
 from openeo_driver.datacube import DriverVectorCube
+from openeo_driver.errors import OpenEOApiException
 from openeo_driver.save_result import AggregatePolygonResult, SaveResult, AggregatePolygonSpatialResult, \
     AggregatePolygonResultCSV, JSONResult
 from openeo_driver.workspacerepository import WorkspaceRepository
@@ -256,6 +258,49 @@ def test_aggregate_polygon_result_CSV(tmp_path):
         timeseries_ds = json.load(f)
     assert timeseries_ds == expected
 
+
+class _InMemoryAggregatePolygonResult(AggregatePolygonResultCSV):
+    """Statistics from a dataframe instead of CSV files."""
+
+    def __init__(self, df, regions, metadata=None):
+        super().__init__(csv_dir="/nonexistent/csv_dir", regions=regions, metadata=metadata)
+        self._df = df
+
+    def _stats_dataframe(self):
+        return self._df
+
+
+@pytest.mark.parametrize("index_dtype", ["int64", "int32"])
+def test_aggregate_polygon_result_CSV_stats_dataframe_hook(index_dtype):
+    csv_dir = get_path("aggregate_spatial_spacetime_cube")
+    regions_with_nonexistant = GeometryCollection(
+        [
+            Polygon([(0, 0), (5, 1), (1, 4)]),
+            Polygon([(6, 1), (1, 7), (9, 9)]),
+            Polygon([(6, 1), (1, 7), (9, 9)]),
+        ]
+    )
+    from_csv = AggregatePolygonResultCSV(csv_dir=csv_dir, regions=regions_with_nonexistant)
+    df = from_csv._stats_dataframe().astype({"feature_index": index_dtype})
+    assert df.feature_index.dtype == index_dtype
+
+    from_df = _InMemoryAggregatePolygonResult(df, regions=regions_with_nonexistant)
+
+    data = from_df.get_data()
+    assert json.dumps(data, sort_keys=True) == json.dumps(from_csv.get_data(), sort_keys=True)
+    # feature 1 has no data, but it is still part of the result
+    first_timestamp_values = next(iter(data.values()))
+    assert len(first_timestamp_values) == 3
+    assert np.isnan(first_timestamp_values[1]).all()
+    assert from_df.raster_bands == from_csv.raster_bands
+
+
+def test_aggregate_polygon_result_CSV_without_csv_files(tmp_path):
+    result = AggregatePolygonResultCSV(csv_dir=tmp_path, regions=regions)
+    with pytest.raises(OpenEOApiException, match="did not generate any output"):
+        result.get_data()
+
+
 class TestAggregatePolygonSpatialResult:
 
     def test_load_csv(self):
@@ -269,6 +314,39 @@ class TestAggregatePolygonSpatialResult:
             [4646.262612301313, 4865.926572218383, 5178.517363510712],
             [4645.719597475695, 4865.467252259935, 5177.803342998465],
         ]
+
+    def test_stats_dataframe_hook(self, tmp_path):
+        csv_dir = get_path("aggregate_spatial_spatial_cube")
+        vector_cube = DriverVectorCube(gpd.read_file(str(get_path("geojson/FeatureCollection02.json"))))
+        expected = AggregatePolygonSpatialResult(csv_dir=csv_dir, regions=vector_cube)
+
+        class FromDataFrame(AggregatePolygonSpatialResult):
+            def _csv_path(self):
+                raise AssertionError("no CSV file should be needed")
+
+            def _stats_dataframe(self):
+                return expected._stats_dataframe()
+
+        actual = FromDataFrame(csv_dir=tmp_path / "nonexistent", regions=vector_cube)
+
+        assert actual.prepare_for_json() == expected.prepare_for_json()
+        assert actual.to_geoparquet(str(tmp_path / "actual.parquet")) == str(tmp_path / "actual.parquet")
+        expected.to_geoparquet(str(tmp_path / "expected.parquet"))
+        pd.testing.assert_frame_equal(
+            gpd.read_parquet(tmp_path / "actual.parquet"), gpd.read_parquet(tmp_path / "expected.parquet")
+        )
+        pd.testing.assert_frame_equal(actual._get_geodataframe(), expected._get_geodataframe())
+        assert actual.to_driver_vector_cube().get_geometries().equals(expected.to_driver_vector_cube().get_geometries())
+
+    def test_to_geoparquet_does_not_modify_the_regions(self, tmp_path):
+        vector_cube = DriverVectorCube(gpd.read_file(str(get_path("geojson/FeatureCollection02.json"))))
+        columns = list(vector_cube._geometries.columns)
+
+        AggregatePolygonSpatialResult(get_path("aggregate_spatial_spatial_cube"), regions=vector_cube).to_geoparquet(
+            str(tmp_path / "out.parquet")
+        )
+
+        assert list(vector_cube._geometries.columns) == columns
 
 def test_jsonresult(tmp_path):
 

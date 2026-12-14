@@ -747,16 +747,30 @@ class AggregatePolygonResultCSV(AggregatePolygonResult):
         super().__init__(timeseries=None, regions=regions, metadata=metadata)
         self._csv_dir = csv_dir
 
+    def _stats_dataframe(self) -> pd.DataFrame:
+        """
+        The aggregated statistics, with the columns `date`, `feature_index` and one column per band.
+
+        Reads the CSV files in `csv_dir`. Subclasses that get their statistics from somewhere else
+        (e.g. Parquet files or memory) can override this, so that `get_data` and everything built on it
+        does not need CSV files. The result must not be modified by the caller.
+        """
+        paths = list(glob.glob(os.path.join(self._csv_dir, "*.csv")))
+        _log.info(f"Parsing intermediate timeseries results: {paths}")
+        if len(paths) == 0:
+            raise OpenEOApiException(
+                status_code=500,
+                code="EmptyResult",
+                message=f"aggregate_spatial did not generate any output, intermediate output path on the server: {self._csv_dir}",
+            )
+        return pd.concat(map(pd.read_csv, paths))
+
     def get_data(self):
         if self.data is None:
-            paths = list(glob.glob(os.path.join(self._csv_dir, "*.csv")))
-            _log.info(f"Parsing intermediate timeseries results: {paths}")
-            if len(paths) == 0:
-                raise OpenEOApiException(status_code = 500, code = "EmptyResult",
-                    message = f"aggregate_spatial did not generate any output, intermediate output path on the server: {self._csv_dir}")
-            df = pd.concat(map(pd.read_csv, paths))
+            df = self._stats_dataframe()
             features = df.feature_index.unique()
-            if str(features.dtype) == 'int64':
+            # Integer indices: int64 when read from CSV, but possibly another integer type from another source (e.g. int32 in Parquet)
+            if pd.api.types.is_integer_dtype(features.dtype):
                 # TODO: This logic might get cleaned up when one kind ove vector cube is used everywhere
                 if isinstance(self._regions, DriverVectorCube):
                     amount_of_regions = len(self._regions.get_geometries())
@@ -905,9 +919,18 @@ class AggregatePolygonSpatialResult(SaveResult):
         df.sort_index(inplace=True)
         return df.drop(columns="feature_index").values.tolist()
 
+    def _stats_dataframe(self) -> pd.DataFrame:
+        """
+        The aggregated statistics: one row per feature, identified by the `feature_index` column.
+
+        Reads the CSV file. Subclasses that get their statistics from somewhere else
+        (e.g. Parquet files or memory) can override this, so that JSON, GeoParquet and vector cube conversions
+        do not need a CSV file. Callers may modify the result, so it should not be shared.
+        """
+        return pd.read_csv(self._csv_path())
+
     def prepare_for_json(self) -> List[List[float]]:
-        df = pd.read_csv(self._csv_path())
-        return self._band_values_by_geometry(df)
+        return self._band_values_by_geometry(self._stats_dataframe())
 
     def _csv_path(self) -> str:
         csv_paths = glob.glob(f"{self._csv_dir}/*.csv")
@@ -944,10 +967,10 @@ class AggregatePolygonSpatialResult(SaveResult):
             raise NotImplementedError(type(self._regions))
 
         # TODO: avoid accessing _geometries to combine _regions and CSV
-        gdf = self._regions._geometries
+        gdf = self._regions._geometries.copy()
         gdf['feature_index'] = gdf.index
 
-        stats = pd.read_csv(self._csv_path())
+        stats = self._stats_dataframe()
 
         (gdf
          .join(stats.set_index('feature_index'), on='feature_index')
@@ -1039,7 +1062,7 @@ class AggregatePolygonSpatialResult(SaveResult):
         else:
             raise NotImplementedError
         gdf["feature_index"] = gdf.index
-        stats: pd.DataFrame = pd.read_csv(self._csv_path())
+        stats: pd.DataFrame = self._stats_dataframe()
         gdf = gdf.join(stats.set_index("feature_index"), on="feature_index")
         return gdf.drop(columns=["feature_index"])
 
