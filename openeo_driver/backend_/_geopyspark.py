@@ -417,13 +417,6 @@ def _list_job_results_openeo100(
 def _asset_object(
     job_id, user_id, asset_key: str, asset_metadata: dict, job_info: BatchJobMetadata, stac11: bool
 ) -> dict:
-    """
-    Build the public asset object of a batch job result asset.
-
-    :param asset_key: the key of the asset, which is just an identifier and has no meaning as a file path:
-        the asset's path relative to the job's results is given by its required "file:local_path" property
-        (unless it has a public href, see `BatchJobs.ASSET_PUBLIC_HREF`)
-    """
     def jsonable_nodata(nodata: Optional[float]) -> Union[None, float, str]:
         if nodata != nodata:
             return "nan"
