@@ -9,6 +9,7 @@ import openeo.processes
 import pytest
 import shapely.geometry
 import dirty_equals
+import geopandas as gpd
 from openeo.internal.graph_building import PGNode
 from openeo.metadata import SpatialDimension, SpatialDimensionsXY
 from openeo.rest.datacube import DataCube
@@ -22,6 +23,7 @@ from openeo_driver.dry_run import (
     DataTrace,
     DryRunDataCube,
     DryRunDataTracer,
+    DryRunVectorCube,
     ProcessType,
     deduplicate_source_constraints,
     SourceId,
@@ -3143,3 +3145,107 @@ def test_evaluate_favors_sync_dry_run_tracer(dry_run_env):
 
     # evaluate mutates the DryRunDataTracer in the EvalEnv
     assert dry_run_tracer.get_source_constraints()
+
+
+class TestDryRunVectorCube:
+    @pytest.fixture
+    def vector_file(self, tmp_path) -> Path:
+        path = tmp_path / "data.geojson"
+        gpd.GeoDataFrame(
+            {"id": ["a", "b", "c"], "value": [1, 2, 3]},
+            geometry=[shapely.geometry.Point(0, 0), shapely.geometry.Point(1, 1), shapely.geometry.Point(10, 20)],
+            crs="EPSG:4326",
+        ).to_file(path, driver="GeoJSON")
+        return path
+
+    def test_load_url_source_id(self, dry_run_tracer, vector_file):
+        cube = dry_run_tracer.load_url(url=str(vector_file), format="GeoJSON", options={}, pg_node_id="loadurl1")
+        assert isinstance(cube, DryRunVectorCube)
+        assert isinstance(cube, DriverVectorCube)
+        assert [t.get_source().get_source_id() for t in dry_run_tracer.get_trace_leaves()] == [
+            SourceId(process_id="load_url", arguments=(str(vector_file), "GeoJSON", ()), pg_node_id="loadurl1")
+        ]
+
+    @pytest.mark.parametrize(
+        ["format", "filename", "write"],
+        [
+            ("GeoJSON", "data.geojson", lambda gdf, p: gdf.to_file(p, driver="GeoJSON")),
+            ("GPKG", "data.gpkg", lambda gdf, p: gdf.to_file(p, driver="GPKG")),
+            ("FlatGeobuf", "data.fgb", lambda gdf, p: gdf.to_file(p, driver="FlatGeobuf")),
+            ("parquet", "data.parquet", lambda gdf, p: gdf.to_parquet(p)),
+        ],
+    )
+    def test_metadata_without_loading(self, dry_run_tracer, tmp_path, format, filename, write):
+        path = tmp_path / filename
+        gdf = gpd.GeoDataFrame(
+            {"value": [1, 2, 3]},
+            geometry=[shapely.geometry.Point(0, 0), shapely.geometry.Point(1, 1), shapely.geometry.Point(10, 20)],
+            crs="EPSG:4326",
+        )
+        write(gdf, path)
+        cube = dry_run_tracer.load_url(url=str(path), format=format, options={})
+
+        assert cube.get_crs().to_epsg() == 4326
+        assert cube.get_bounding_box() == (0, 0, 10, 20)
+        assert cube.geometry_count() == 3
+        assert cube.get_bounding_box_geojson()["type"] == "Polygon"
+        assert repr(cube) == f"DryRunVectorCube(url={str(path)!r}, format={format!r}, loaded=False)"
+        assert not cube.is_loaded
+
+    def test_metadata_projected_crs(self, dry_run_tracer, tmp_path):
+        path = tmp_path / "data.gpkg"
+        gpd.GeoDataFrame(geometry=[shapely.geometry.Point(645000, 5672000)], crs="EPSG:32631").to_file(path)
+        cube = dry_run_tracer.load_url(url=str(path), format="GPKG", options={})
+        assert cube.get_crs().to_epsg() == 32631
+        assert cube.get_bounding_box() == (645000, 5672000, 645000, 5672000)
+        assert not cube.is_loaded
+
+    def test_fallback_to_load(self, dry_run_tracer, vector_file):
+        cube = dry_run_tracer.load_url(url=str(vector_file), format="GeoJSON", options={})
+        assert not cube.is_loaded
+        assert list(cube.get_geometries()) == [
+            shapely.geometry.Point(0, 0),
+            shapely.geometry.Point(1, 1),
+            shapely.geometry.Point(10, 20),
+        ]
+        assert cube.is_loaded
+        assert cube.get_cube().to_dict()["data"] == [[1], [2], [3]]
+
+    def test_metadata_unavailable_falls_back_to_load(self, dry_run_tracer, vector_file):
+        cube = dry_run_tracer.load_url(url=str(vector_file), format="GeoJSON", options={})
+        with mock.patch("pyogrio.read_info", side_effect=RuntimeError("nope")):
+            assert cube.get_bounding_box() == (0, 0, 10, 20)
+        assert cube.is_loaded
+
+    def test_bbox_option_uses_filtered_data(self, dry_run_tracer, vector_file):
+        cube = dry_run_tracer.load_url(url=str(vector_file), format="GeoJSON", options={"bbox": [0.5, 0.5, 2, 2]})
+        assert cube.geometry_count() == 1
+        assert cube.get_bounding_box() == (1, 1, 1, 1)
+        assert cube.is_loaded
+
+    def test_filter_bbox_trace(self, dry_run_tracer, vector_file):
+        cube = dry_run_tracer.load_url(url=str(vector_file), format="GeoJSON", options={}, pg_node_id="loadurl1")
+        filtered = cube.filter_bbox(west=0, south=0, east=2, north=2, crs="EPSG:4326")
+        assert isinstance(filtered, DryRunVectorCube)
+        assert not filtered.is_loaded
+        assert dry_run_tracer.get_source_constraints() == [
+            (
+                SourceId(process_id="load_url", arguments=(str(vector_file), "GeoJSON", ()), pg_node_id="loadurl1"),
+                {"spatial_extent": {"west": 0, "south": 0, "east": 2, "north": 2, "crs": "EPSG:4326"}},
+            )
+        ]
+
+    def test_with_cube(self, dry_run_tracer, vector_file):
+        cube = dry_run_tracer.load_url(url=str(vector_file), format="GeoJSON", options={})
+        new = cube.with_cube(cube.get_cube() * 2)
+        assert type(new) is DriverVectorCube
+        assert new.get_cube().to_dict()["data"] == [[2], [4], [6]]
+
+    def test_load_url_with_fileserver(self, dry_run_tracer):
+        with ephemeral_fileserver(TEST_DATA_ROOT) as fileserver_root:
+            cube = dry_run_tracer.load_url(url=f"{fileserver_root}/geojson/mol.json", format="GeoJSON", options={})
+            bbox = cube.get_bounding_box()
+            assert not cube.is_loaded
+            reference = DriverVectorCube.from_fiona([str(get_path("geojson/mol.json"))], driver="GeoJSON")
+            assert bbox == pytest.approx(reference.get_bounding_box())
+            assert cube.geometry_count() == reference.geometry_count()

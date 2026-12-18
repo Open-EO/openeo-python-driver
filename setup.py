@@ -64,7 +64,7 @@ setup(
         "numpy>=1.22.0",
         "shapely>=2.0.0",
         "pandas>=1.4.0,<3.0.0",  # DriverVectorCube.from_geojson incompatiblity with pandas 3 https://github.com/Open-EO/openeo-python-driver/issues/459
-        "geopandas>=0.11.0",  # 0.11.0 fixes https://github.com/geopandas/geopandas/pull/2243
+        "geopandas>=1.0.0",  # 1.0.0 for `bbox` support in `read_parquet` and GeoSeries `bbox` in `read_file`
         "xarray>=0.16.2",
         "flask-cors",
         "pyproj>=2.1.0",
