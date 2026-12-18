@@ -577,6 +577,12 @@ def register_views_auth(
 ):
 
     if backend_implementation.config.enable_basic_auth:
+        _log.warning(
+            "Basic auth is enabled, which is a very simple, non-secure implementation,"
+            " only intended for development and testing purposes."
+            " DO NOT use this in production deployments."
+        )
+
         @api_endpoint
         @blueprint.route("/credentials/basic", methods=["GET"])
         @auth_handler.requires_http_basic_auth
