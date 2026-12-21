@@ -45,10 +45,14 @@ class OpenEoBackendConfig(_ConfigBase):
     processing_facility: str = "openEO"
     processing_software: str = "openeo-python-driver"
 
-    # TODO: merge `enable_basic_auth` and `valid_basic_auth` into a single config field.
+    """
+    Enable the possibility to use basic auth.
+    DO NOT enable on production deployments: this is a very simple, non-secure implementation, only intended for development and testing purposes.
+    """
     enable_basic_auth: bool = False
     # `valid_basic_auth`: function that takes a username and password and returns a boolean indicating if password is correct.
     valid_basic_auth: Optional[Callable[[str, str], bool]] = None
+    # TODO: merge `enable_basic_auth` and `valid_basic_auth` into a single config field.
 
     enable_oidc_auth: bool = True
 

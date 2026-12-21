@@ -168,13 +168,13 @@ class HttpAuthHandler:
 
     @staticmethod
     def build_basic_access_token(user_id: str) -> str:
-        # TODO: generate real verifiable access token and link to user in some key value store
+        # TODO #186 generate real verifiable access token and link to user in some key value store
         return base64.urlsafe_b64encode(user_id.encode("utf-8")).decode("ascii")
 
     def resolve_basic_access_token(self, access_token: str) -> User:
         try:
             # Resolve token to user id
-            # TODO: verify that access token is valid, has not expired, etc.
+            # TODO #186 verify that access token is valid, has not expired, etc.
             user_id = base64.urlsafe_b64decode(access_token.encode('ascii')).decode('utf-8')
         except Exception:
             raise TokenInvalidException
