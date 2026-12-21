@@ -740,7 +740,7 @@ class DryRunDataCube(DriverDataCube):
                 f"Argument `target_dimension` with value {target_dimension} not supported in `aggregate_spatial`"
             )
         # TODO #71 #114 EP-3981 normalize to vector cube instead of GeometryCollection
-        geoms_is_empty = isinstance(geometries, DriverVectorCube) and len(geometries.get_geometries()) == 0
+        geoms_is_empty = isinstance(geometries, DriverVectorCube) and geometries.geometry_count() == 0
         cube = self
         if not geoms_is_empty:
             crs = None
@@ -768,10 +768,23 @@ class DryRunDataCube(DriverDataCube):
         # TODO #71 #114 EP-3981 normalize to vector cube instead of GeometryCollection
         crs = "EPSG:4326"
         if isinstance(geometries, DriverVectorCube):
+            # Lazy vector cube (dry run): use bounding box from file metadata (if available), to avoid loading the data
+            dry_run_bbox = None
+            if isinstance(geometries, DryRunVectorCube):
+                metadata = geometries._usable_metadata()
+                if metadata and metadata["bounds"] is not None and metadata["count"] != 0:
+                    dry_run_bbox = metadata["bounds"]
+            if dry_run_bbox is not None:
+                bbox, crs = self._buffered_dry_run_bbox(
+                    bbox=dry_run_bbox,
+                    bbox_crs=geometries.get_crs(),
+                    target_crs=target_crs,
+                    target_resolution=target_resolution,
+                )
             # TODO: buffer distance of 10m assumes certain resolution (e.g. sentinel2 pixels)
             # TODO: use proper distance for collection resolution instead of using a default distance?
             # TODO: or eliminate need for buffering in the first place? https://github.com/Open-EO/openeo-python-driver/issues/148
-            if target_crs is not None:
+            elif target_crs is not None:
                 is_utm = target_crs == "AUTO:42001" or "Auto42001" in str(target_crs)
                 if is_utm:
                     target_crs = f"EPSG:{BoundingBox.from_wsen_tuple(geometries.get_bounding_box(),crs=geometries.get_crs()).best_utm()}"
@@ -824,6 +837,48 @@ class DryRunDataCube(DriverDataCube):
             raise ValueError(geometries)
         bbox = dict(west=bbox[0], south=bbox[1], east=bbox[2], north=bbox[3], crs=crs)
         return geometries, bbox
+
+    @staticmethod
+    def _buffered_dry_run_bbox(
+        bbox: Tuple[float, float, float, float],
+        bbox_crs: CRS,
+        target_crs=None,
+        target_resolution=None,
+    ) -> Tuple[Tuple[float, float, float, float], str]:
+        """
+        Metadata-based variant of the `DriverVectorCube` handling in `_normalize_geometry`:
+        reproject the bounding box to the target CRS (if any) and buffer it.
+        The result is a bit larger than the result based on the actual geometries
+
+        :return: tuple of (west, south, east, north) and CRS string
+        """
+        polygon = shapely.geometry.box(*bbox)
+        if target_crs is not None:
+            if target_crs == "AUTO:42001" or "Auto42001" in str(target_crs):
+                target_crs = f"EPSG:{BoundingBox.from_wsen_tuple(bbox, crs=bbox_crs).best_utm()}"
+            else:
+                target_crs = BoundingBox.normalize_crs(target_crs)
+            size = max(bbox[2] - bbox[0], bbox[3] - bbox[1])
+            if size > 0:
+                # Densify, so that the bbox edges stay accurate after reprojection
+                polygon = polygon.segmentize(max_segment_length=size / 64)
+            polygon = reproject_geometry(polygon, from_crs=bbox_crs, to_crs=CRS.from_user_input(target_crs))
+            if target_resolution is None:
+                loi = polygon.representative_point()
+                bufferer = GeometryBufferer.from_meter_for_crs(
+                    distance=10, crs=target_crs, loi=(loi.x, loi.y), loi_crs=target_crs
+                )
+                polygon = bufferer.buffer(polygon)
+            else:
+                polygon = polygon.buffer(distance=target_resolution)
+            return polygon.bounds, target_crs
+        else:
+            loi = polygon.representative_point()
+            bufferer = GeometryBufferer.from_meter_for_crs(
+                distance=10, crs=bbox_crs, loi=(loi.x, loi.y), loi_crs=bbox_crs
+            )
+            crs_epsg = bbox_crs.to_epsg()
+            return bufferer.buffer(polygon).bounds, (f"EPSG:{crs_epsg}" if crs_epsg else bbox_crs.to_proj4())
 
     def raster_to_vector(self):
         dimensions = [GeometryDimension(name=DriverVectorCube.DIM_GEOMETRY)]
@@ -1098,6 +1153,22 @@ class LazyVectorSource:
     def is_loaded(self) -> bool:
         return self._loaded is not None
 
+    def check_readable(self):
+        """
+        Validate the options and check that the data can be read:
+        based on the metadata if possible, otherwise by loading the data.
+        """
+        try:
+            DriverVectorCube._bbox_filter_from_options(self.options)
+        except ValueError as e:
+            raise OpenEOApiException(
+                code="load_url_reading_error",
+                status_code=400,
+                message=f"load_url failed for {[self.url]} with format {self.format}: {e}",
+            )
+        if self.get_metadata() is None:
+            self.load()
+
     def load(self) -> DriverVectorCube:
         if self._loaded is None:
             bbox = self.options.get("bbox")
@@ -1175,6 +1246,9 @@ class DryRunVectorCube(DriverVectorCube):
     def is_loaded(self) -> bool:
         return self._source.is_loaded
 
+    def check_readable(self):
+        self._source.check_readable()
+
     @property
     def _geometries(self) -> GeoDataFrame:
         return self._source.load()._geometries
@@ -1199,7 +1273,7 @@ class DryRunVectorCube(DriverVectorCube):
         )
 
     def get_crs(self) -> CRS:
-        metadata = self._usable_metadata()
+        metadata = self._source.get_metadata()
         return metadata["crs"] if metadata else super().get_crs()
 
     def get_bounding_box(self) -> Tuple[float, float, float, float]:
