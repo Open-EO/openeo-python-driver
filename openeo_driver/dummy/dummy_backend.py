@@ -862,6 +862,7 @@ class DummyBatchJobs(BatchJobs):
         if job_id == 'j-2406047c20fc4966ab637d387502728f':
             return {
                 "timeseries.csv": {
+                    "file:local_path": "timeseries.csv",
                     "roles": ["data"],
                     "type": "text/csv",
                     "href": "s3://OpenEO-data/batch_jobs/j-2406047c20fc4966ab637d387502728f/timeseries.csv",
@@ -874,6 +875,7 @@ class DummyBatchJobs(BatchJobs):
                                                   [2.70964374625748, 51.00377983772219]]]}
                 },
                 "timeseries.parquet": {
+                    "file:local_path": "timeseries.parquet",
                     "roles": ["data"],
                     "type": "application/parquet; profile=geo",
                     "href": "s3://OpenEO-data/batch_jobs/j-2406047c20fc4966ab637d387502728f/timeseries.parquet",
@@ -890,6 +892,7 @@ class DummyBatchJobs(BatchJobs):
         if job_id == "j-24083059866540a38cab32b028be0ab5":
             return {
                 "timeseries.parquet": {
+                    "file:local_path": "timeseries.parquet",
                     "roles": ["data"],
                     "type": "application/parquet; profile=geo",
                     "href": "/data/projects/OpenEO/j-24083059866540a38cab32b028be0ab5/timeseries.parquet",
@@ -914,6 +917,7 @@ class DummyBatchJobs(BatchJobs):
         elif job_id == "j-24111211111111111111111111111111":
             return {
                 "subfolder/output.tiff": {
+                    "file:local_path": "subfolder/output.tiff",
                     "output_dir": f"{self._output_root()}/{job_id}",
                     "href": f"{self._output_root()}/{job_id}/subfolder/output.tiff",
                     "type": "image/tiff; application=geotiff",
@@ -947,12 +951,14 @@ class DummyBatchJobs(BatchJobs):
                     **default_json,
                     **{
                         "href": f"{self._output_root()}/{job_id}/sub-folder/openEO_2023-06-04Z.tif",
+                        "file:local_path": "sub-folder/openEO_2023-06-04Z.tif",
                     },
                 },
             }
         # default return:
         return {
             "output.tiff": {
+                "file:local_path": "output.tiff",
                 "output_dir": f"{self._output_root()}/{job_id}",
                 "href": f"{self._output_root()}/{job_id}/output.tiff",
                 "type": "image/tiff; application=geotiff",
@@ -966,17 +972,20 @@ class DummyBatchJobs(BatchJobs):
                              "coordinates": [[[0.0, 50.0], [0.0, 55.0], [5.0, 55.0], [5.0, 50.0], [0.0, 50.0]]]},
             },
             "output.nc": {
+                "file:local_path": "output.nc",
                 "roles": ["data"],
                 "type": "application/x-netcdf",
                 "nodata": -1,
                 "raster:bands": [{}],
             },
             "vectorcube.geojson": {
+                "file:local_path": "vectorcube.geojson",
                 "output_dir": f"{self._output_root()}/{job_id}",
                 "roles": ["data"],
                 "type": "application/geo+json",
             },
             "randomforest.model": {
+                "file:local_path": "randomforest.model",
                 "href": str(Path(job_id) / "randomforest.model"),
             },
             DriverMlModel.METADATA_FILE_NAME: {

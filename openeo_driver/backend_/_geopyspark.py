@@ -16,7 +16,6 @@ for the following considerations:
 
 import copy
 import logging
-import os
 import urllib.parse
 from pathlib import Path
 from typing import List, Optional, Union
@@ -41,7 +40,12 @@ from openeo_driver.constants import (
     STAC_ITEM_MEDIA_TYPE,
 )
 from openeo_driver.datacube import DriverMlModel
-from openeo_driver.errors import FilePathInvalidException, JobNotFinishedException, OpenEOApiException
+from openeo_driver.errors import (
+    FilePathInvalidException,
+    InternalException,
+    JobNotFinishedException,
+    OpenEOApiException,
+)
 from openeo_driver.users import user_id_b64_encode
 from openeo_driver.util.geometry import BoundingBox
 from openeo_driver.util.stac import sniff_stac_extension_prefix
@@ -175,24 +179,17 @@ def _list_job_results_stac11(
 
     item_assets = {}
     assets = {}
-    for item_key, item_metadata in result_metadata.items.items():
+    for item_id, item_metadata in result_metadata.items.items():
         for asset_key, asset_metadata in item_metadata.get("assets", {}).items():
-            if "output_dir" in asset_metadata:
-                out_dir = asset_metadata.get("output_dir")
-                _log.info(f"asset has output dir {out_dir} and href {asset_metadata.get('href')}")
-                common = os.path.commonpath([asset_metadata.get("href"), out_dir])
-                href = os.path.relpath(asset_metadata.get("href"), common)
-            else:
-                href = asset_metadata.get("href")
             asset_object = _asset_object(
                 job_id=job_id,
                 user_id=user_id,
-                filename=href,
+                asset_key=asset_key,
                 asset_metadata=asset_metadata,
                 job_info=job_info,
                 stac11=True,
             )
-            assets[item_key + "_" + asset_key] = asset_object
+            assets[item_id + "_" + asset_key] = asset_object
             item_asset = dict_no_none(
                 {
                     "type": asset_object.get("type"),
@@ -269,20 +266,20 @@ def _list_job_results_openeo110(
     links = list_job_results_add_basic_links(links=links, job_id=job_id, user_id=user_id, partial=partial)
 
     assets = {
-        filename: _asset_object(
+        asset_key: _asset_object(
             job_id=job_id,
             user_id=user_id,
-            filename=filename,
+            asset_key=asset_key,
             asset_metadata=asset_metadata,
             job_info=job_info,
             stac11=False,
         )
-        for filename, asset_metadata in result_metadata.assets.items()
+        for asset_key, asset_metadata in result_metadata.assets.items()
         if asset_metadata.get("asset", True)
     }
 
     item_assets = None
-    for filename, metadata in result_metadata.assets.items():
+    for asset_key, metadata in result_metadata.assets.items():
         if "data" in metadata.get("roles", []) and any(
             media_type in metadata.get("type", "")
             for media_type in ["geotiff", "netcdf", "text/csv", "application/parquet"]
@@ -290,7 +287,7 @@ def _list_job_results_openeo110(
             links.append(
                 {
                     "rel": "item",
-                    "href": _job_result_item_url(job_id=job_id, item_id=filename, user_id=user_id),
+                    "href": _job_result_item_url(job_id=job_id, item_id=asset_key, user_id=user_id),
                     "type": STAC_ITEM_MEDIA_TYPE,
                 }
             )
@@ -300,7 +297,7 @@ def _list_job_results_openeo110(
             links.append(
                 {
                     "rel": "item",
-                    "href": _job_result_item_url(job_id=job_id, item_id=filename, user_id=user_id),
+                    "href": _job_result_item_url(job_id=job_id, item_id=asset_key, user_id=user_id),
                     "type": "application/json",
                 }
             )
@@ -371,15 +368,15 @@ def _list_job_results_openeo100(
     links = list_job_results_add_basic_links(links=links, job_id=job_id, user_id=user_id, partial=partial)
 
     assets = {
-        filename: _asset_object(
+        asset_key: _asset_object(
             job_id=job_id,
             user_id=user_id,
-            filename=filename,
+            asset_key=asset_key,
             asset_metadata=asset_metadata,
             job_info=job_info,
             stac11=False,
         )
-        for filename, asset_metadata in result_metadata.assets.items()
+        for asset_key, asset_metadata in result_metadata.assets.items()
         if asset_metadata.get("asset", True)
     }
 
@@ -418,7 +415,7 @@ def _list_job_results_openeo100(
 
 
 def _asset_object(
-    job_id, user_id, filename: str, asset_metadata: dict, job_info: BatchJobMetadata, stac11: bool
+    job_id, user_id, asset_key: str, asset_metadata: dict, job_info: BatchJobMetadata, stac11: bool
 ) -> dict:
     def jsonable_nodata(nodata: Optional[float]) -> Union[None, float, str]:
         if nodata != nodata:
@@ -426,27 +423,33 @@ def _asset_object(
 
         return nodata
 
+    public_href = asset_metadata.get(BatchJobs.ASSET_PUBLIC_HREF)
+    local_path: Optional[str] = asset_metadata.get(BatchJobs.ASSET_LOCAL_PATH)
+    if not local_path and not public_href:
+        raise InternalException(f"Job {job_id!r} result asset {asset_key!r} lacks {BatchJobs.ASSET_LOCAL_PATH!r}")
+
     nodata_value = jsonable_nodata(asset_metadata.get("nodata"))
     data_type_value = asset_metadata.get("data_type")
 
     result_dict = dict_no_none(
         {
-            "title": asset_metadata.get("title", filename),
-            "href": asset_metadata.get(BatchJobs.ASSET_PUBLIC_HREF)
+            "title": asset_metadata.get("title", local_path or asset_key),
+            "href": public_href
             or get_backend_config().asset_url.build_url(
-                asset_metadata=asset_metadata, asset_name=filename, job_id=job_id, user_id=user_id
+                asset_metadata=asset_metadata, local_path=local_path, job_id=job_id, user_id=user_id
             ),
             "type": asset_metadata.get("type", asset_metadata.get("media_type", "application/octet-stream")),
             "roles": asset_metadata.get("roles", ["data"]),
             # TODO: eliminate this legacy "raster:bands" construct at some point?
             "raster:bands": None if stac11 else asset_metadata.get("raster:bands"),
             "file:size": asset_metadata.get("file:size"),
+            BatchJobs.ASSET_LOCAL_PATH: local_path,
             "alternate": asset_metadata.get("alternate"),
             "nodata": nodata_value if stac11 else None,
             "data_type": data_type_value if stac11 else None,
         }
     )
-    if filename.endswith(".model"):
+    if local_path and local_path.endswith(".model"):
         # Machine learning models.
         return result_dict
     bands = asset_metadata.get("bands")
@@ -525,8 +528,8 @@ def _asset_object(
         )
     )
 
-    if "file:size" not in result_dict and "output_dir" in asset_metadata:
-        the_file = Path(asset_metadata["output_dir"]) / filename
+    if "file:size" not in result_dict and "output_dir" in asset_metadata and local_path:
+        the_file = Path(asset_metadata["output_dir"]) / local_path
         if the_file.exists():
             size_in_bytes = the_file.stat().st_size
             result_dict["file:size"] = size_in_bytes
@@ -614,7 +617,7 @@ def _auxiliary_link(exposable_link: dict, *, job_id: str, user_id: str) -> dict:
         # TODO: asset.build_url is made for assets, but not aux links, right?
         href = get_backend_config().asset_url.build_url(
             asset_metadata={"href": exposable_link["href"]},  # TODO: clean up this hack to support s3proxy
-            asset_name=auxiliary_filename,
+            local_path=auxiliary_filename,
             job_id=job_id,
             user_id=user_id,
         )
@@ -657,19 +660,21 @@ def get_item_metadata_doc(
 
 
 def _get_job_result_item(*, batch_jobs: BatchJobs, job_id: str, item_id: str, user_id: str) -> dict:
-    if item_id == DriverMlModel.METADATA_FILE_NAME:
-        return _download_ml_model_metadata(batch_jobs=batch_jobs, job_id=job_id, file_name=item_id, user_id=user_id)
-
     results = batch_jobs.get_result_assets(job_id=job_id, user_id=user_id)
 
     assets_for_item_id = {
-        asset_filename: metadata for asset_filename, metadata in results.items() if asset_filename.startswith(item_id)
+        asset_key: metadata for asset_key, metadata in results.items() if asset_key.startswith(item_id)
     }
 
     if len(assets_for_item_id) != 1:
-        raise AssertionError(f"expected exactly 1 asset with file name {item_id}. Got {len(assets_for_item_id)}")
+        raise AssertionError(f"expected exactly 1 asset with key {item_id}. Got {len(assets_for_item_id)}")
 
-    asset_filename, asset_metadata = next(iter(assets_for_item_id.items()))
+    asset_key, asset_metadata = next(iter(assets_for_item_id.items()))
+
+    if asset_metadata.get("ml_model_metadata"):
+        return _download_ml_model_metadata(
+            batch_jobs=batch_jobs, job_id=job_id, file_name=DriverMlModel.METADATA_FILE_NAME, user_id=user_id
+        )
 
     job_info = batch_jobs.get_job_info(job_id, user_id)
 
@@ -728,9 +733,7 @@ def _get_job_result_item(*, batch_jobs: BatchJobs, job_id: str, item_id: str, us
                 "type": "application/json",
             },
         ],
-        "assets": {
-            asset_filename: _asset_object(job_id, user_id, asset_filename, asset_metadata, job_info, stac11=False)
-        },
+        "assets": {asset_key: _asset_object(job_id, user_id, asset_key, asset_metadata, job_info, stac11=False)},
         "collection": job_id,
     }
     # Add optional items, if they are present.
@@ -745,7 +748,7 @@ def _get_job_result_item(*, batch_jobs: BatchJobs, job_id: str, item_id: str, us
 
 
 def _get_job_result_item11(*, batch_jobs: BatchJobs, job_id, item_id, user_id) -> dict:
-    if item_id == DriverMlModel.METADATA_FILE_NAME:
+    if item_id == DriverMlModel.METADATA_FILE_NAME:  # TODO: won't be hit?
         return _download_ml_model_metadata(batch_jobs=batch_jobs, job_id=job_id, file_name=item_id, user_id=user_id)
 
     metadata = batch_jobs.get_result_metadata(job_id=job_id, user_id=user_id)
@@ -761,15 +764,7 @@ def _get_job_result_item11(*, batch_jobs: BatchJobs, job_id, item_id, user_id) -
 
     assets = {}
     for asset_key, asset in item_metadata.get("assets", {}).items():
-        if "output_dir" in asset:
-            out_dir = asset.get("output_dir")
-            _log.info(f"asset has output dir {out_dir} and href {asset.get('href')}")
-            common = os.path.commonpath([asset.get("href"), out_dir])
-            href = os.path.relpath(asset.get("href"), common)
-        else:
-            _log.info(f"asset has no output dir and href {asset.get('href')}")
-            href = asset.get("href")
-        assets[asset_key] = _asset_object(job_id, user_id, href, asset, job_info, stac11=True)
+        assets[asset_key] = _asset_object(job_id, user_id, asset_key, asset, job_info, stac11=True)
 
     properties = item_metadata.get("properties", {"datetime": item_metadata.get("datetime")})
     if properties["datetime"] is None:
@@ -857,7 +852,7 @@ def _download_ml_model_metadata(*, batch_jobs: BatchJobs, job_id: str, file_name
         if not asset["href"].startswith("http"):
             asset_file_name = Path(asset["href"]).name
             asset["href"] = get_backend_config().asset_url.build_url(
-                asset_metadata=asset, asset_name=asset_file_name, job_id=job_id, user_id=user_id
+                asset_metadata=asset, local_path=asset_file_name, job_id=job_id, user_id=user_id
             )
     stac_item = {
         "stac_version": ml_model_metadata.get("stac_version", "1.0.0"),
