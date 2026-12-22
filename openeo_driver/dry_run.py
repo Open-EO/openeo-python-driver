@@ -78,6 +78,7 @@ from openeo_driver.util.geometry import (
     GeometryBufferer,
     is_auto_utm_crs,
     geojson_to_geometry, reproject_geometry,
+    spatial_extent_union,
 )
 import openeo_driver.stac.datacube
 from openeo_driver.utils import EvalEnv, to_hashable
@@ -1301,6 +1302,25 @@ class DryRunVectorCube(DriverVectorCube):
         )
 
     __str__ = __repr__
+
+
+def restrict_vector_extent_to_raster(cube: DriverDataCube, geometries) -> None:
+    """
+    Dry run: record that, from the given lazy vector cube, only the features within the explicit spatial extent
+    of the given raster data cube are needed.
+
+    No-op if the geometries are not a lazy vector cube or the raster data cube has no explicit spatial extent.
+    """
+    if isinstance(cube, DryRunDataCube) and isinstance(geometries, DryRunVectorCube):
+        extents = []
+        for trace in cube._traces:
+            trace_extents = trace.get_arguments_by_operation("spatial_extent")
+            if not trace_extents:
+                return
+            # Each extent covers the (intersected) area of the trace: take the most recent one.
+            extents.append(trace_extents[-1])
+        if extents:
+            geometries.filter_bbox(**spatial_extent_union(*extents))
 
 
 def deduplicate_source_constraints(source_constraints: List[SourceConstraint]) -> List[SourceConstraint]:

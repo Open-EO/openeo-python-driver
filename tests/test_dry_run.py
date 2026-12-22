@@ -1,5 +1,7 @@
 import logging
 import json
+from typing import Optional
+
 import pystac
 from contextlib import nullcontext
 from pathlib import Path
@@ -42,6 +44,7 @@ from openeo_driver.ProcessGraphDeserializer import (
     evaluate,
     process_registry_100,
 )
+from openeo_driver.processgraph.registry import ENV_AGGREGATE_SPATIAL_FILTER_BBOX
 from openeo_driver.save_result import SaveResult
 from openeo_driver.testing import DictSubSet, approxify, ephemeral_fileserver
 from openeo_driver.util.geometry import as_geojson_feature_collection
@@ -3332,3 +3335,162 @@ class TestDryRunVectorCube:
         with pytest.raises(OpenEOApiException) as exc_info:
             evaluate(pg, env=dry_run_env)
         assert exc_info.value.code == "load_url_reading_error"
+
+    @pytest.fixture
+    def polygons_fileserver(self, tmp_path) -> str:
+        gpd.GeoDataFrame(
+            {"value": [1, 2, 3]},
+            geometry=[
+                shapely.geometry.box(0, 0, 0.5, 0.5),
+                shapely.geometry.box(1, 1, 1.5, 1.5),
+                shapely.geometry.box(10, 20, 10.5, 20.5),
+            ],
+            crs="EPSG:4326",
+        ).to_file(tmp_path / "polygons.geojson", driver="GeoJSON")
+        with ephemeral_fileserver(tmp_path) as fileserver_root:
+            yield f"{fileserver_root}/polygons.geojson"
+
+    @staticmethod
+    def _consumer_node(process: str, data_node: str, geometries_node: str = "lu") -> dict:
+        geometries_arg = "mask" if process == "mask_polygon" else "geometries"
+        node = {
+            "process_id": process,
+            "arguments": {"data": {"from_node": data_node}, geometries_arg: {"from_node": geometries_node}},
+        }
+        if process == "aggregate_spatial":
+            node["arguments"]["reducer"] = {
+                "process_graph": {
+                    "mean": {"process_id": "mean", "arguments": {"data": {"from_parameter": "data"}}, "result": True}
+                }
+            }
+        elif process == "apply_polygon":
+            node["arguments"]["process"] = {
+                "process_graph": {
+                    "abs": {"process_id": "absolute", "arguments": {"x": {"from_parameter": "x"}}, "result": True}
+                }
+            }
+        return node
+
+    def _load_url_consumer_pg(self, url: str, process: str, spatial_extent: Optional[dict] = None) -> dict:
+        lc_args = {"id": "S2_FOOBAR"}
+        if spatial_extent:
+            lc_args["spatial_extent"] = spatial_extent
+        return {
+            "lc": {"process_id": "load_collection", "arguments": lc_args},
+            "lu": {"process_id": "load_url", "arguments": {"url": url, "format": "GeoJSON"}},
+            "sp": {**self._consumer_node(process, data_node="lc"), "result": True},
+        }
+
+    @pytest.mark.parametrize(
+        ["process", "aggregate_spatial_filter_bbox", "expect_pushdown"],
+        [
+            ("filter_spatial", False, True),
+            ("mask_polygon", False, True),
+            ("apply_polygon", False, True),
+            ("aggregate_spatial", False, False),
+            ("aggregate_spatial", True, True),
+        ],
+    )
+    def test_pushdown_dry_run(
+        self, dry_run_env, polygons_fileserver, process, aggregate_spatial_filter_bbox, expect_pushdown
+    ):
+        extent = {"west": 0, "south": 0, "east": 2, "north": 2}
+        pg = self._load_url_consumer_pg(polygons_fileserver, process=process, spatial_extent=extent)
+        env = dry_run_env.push({ENV_AGGREGATE_SPATIAL_FILTER_BBOX: aggregate_spatial_filter_bbox})
+        evaluate(pg, env=env)
+        expected = [{"spatial_extent": {**extent, "crs": "EPSG:4326"}}] if expect_pushdown else [{}]
+        source_constraints = env[ENV_DRY_RUN_TRACER].get_source_constraints(merge=True)
+        assert [c for s, c in source_constraints if s.process_id == "load_url"] == expected
+
+    def test_pushdown_dry_run_without_explicit_extent(self, dry_run_env, polygons_fileserver):
+        evaluate(self._load_url_consumer_pg(polygons_fileserver, process="filter_spatial"), env=dry_run_env)
+        source_constraints = dry_run_env[ENV_DRY_RUN_TRACER].get_source_constraints(merge=True)
+        assert [c for s, c in source_constraints if s.process_id == "load_url"] == [{}]
+
+    def _evaluate_real_run(self, pg: dict, backend_implementation, env_extra: Optional[dict] = None):
+        env = EvalEnv(
+            {
+                "backend_implementation": backend_implementation,
+                "version": OPENEO_API_VERSION_DEFAULT,
+                **(env_extra or {}),
+            }
+        )
+        with mock.patch.object(DriverVectorCube, "from_fiona", wraps=DriverVectorCube.from_fiona) as from_fiona:
+            evaluate(pg, env=env, do_dry_run=True)
+        # Last call is the real run load
+        _, kwargs = from_fiona.call_args
+        return kwargs["options"]
+
+    @pytest.mark.parametrize(
+        ["process", "env_extra", "expected_bbox"],
+        [
+            ("filter_spatial", {}, [0, 0, 2, 2]),
+            ("mask_polygon", {}, [0, 0, 2, 2]),
+            ("aggregate_spatial", {}, None),
+            ("aggregate_spatial", {ENV_AGGREGATE_SPATIAL_FILTER_BBOX: True}, [0, 0, 2, 2]),
+        ],
+    )
+    def test_pushdown_real_run(self, backend_implementation, polygons_fileserver, process, env_extra, expected_bbox):
+        pg = self._load_url_consumer_pg(
+            polygons_fileserver, process=process, spatial_extent={"west": 0, "south": 0, "east": 2, "north": 2}
+        )
+        options = self._evaluate_real_run(pg, backend_implementation, env_extra=env_extra)
+        assert options.get("bbox") == expected_bbox
+        if expected_bbox:
+            assert options["bbox_crs"] == "EPSG:4326"
+
+    def test_pushdown_real_run_union_of_consumers(self, backend_implementation, polygons_fileserver):
+        pg = {
+            "lc1": {
+                "process_id": "load_collection",
+                "arguments": {"id": "S2_FOOBAR", "spatial_extent": {"west": 0, "south": 0, "east": 2, "north": 2}},
+            },
+            "lc2": {
+                "process_id": "load_collection",
+                "arguments": {"id": "S2_FOOBAR", "spatial_extent": {"west": 5, "south": 6, "east": 7, "north": 8}},
+            },
+            "lu": {"process_id": "load_url", "arguments": {"url": polygons_fileserver, "format": "GeoJSON"}},
+            "fs1": self._consumer_node("filter_spatial", data_node="lc1"),
+            "fs2": self._consumer_node("filter_spatial", data_node="lc2"),
+            "merge": {
+                "process_id": "merge_cubes",
+                "arguments": {"cube1": {"from_node": "fs1"}, "cube2": {"from_node": "fs2"}},
+                "result": True,
+            },
+        }
+        options = self._evaluate_real_run(pg, backend_implementation)
+        assert options["bbox"] == [0, 0, 7, 8]
+
+    def test_pushdown_real_run_unrestricted_consumer(self, backend_implementation, polygons_fileserver):
+        pg = self._load_url_consumer_pg(
+            polygons_fileserver,
+            process="filter_spatial",
+            spatial_extent={"west": 0, "south": 0, "east": 2, "north": 2},
+        )
+        del pg["sp"]["result"]
+        # aggregate_spatial (without job option) needs all features
+        pg["agg"] = {**self._consumer_node("aggregate_spatial", data_node="sp"), "result": True}
+        options = self._evaluate_real_run(pg, backend_implementation)
+        assert "bbox" not in options
+
+    def test_pushdown_real_run_no_features(self, backend_implementation, polygons_fileserver):
+        pg = self._load_url_consumer_pg(
+            polygons_fileserver,
+            process="filter_spatial",
+            spatial_extent={"west": 50, "south": 50, "east": 51, "north": 51},
+        )
+        with pytest.raises(OpenEOApiException) as exc_info:
+            self._evaluate_real_run(pg, backend_implementation)
+        assert exc_info.value.code == "NoDataAvailable"
+
+    def test_load_url_without_dry_run_loads_everything(self, backend_implementation, polygons_fileserver):
+        pg = {
+            "lu": {
+                "process_id": "load_url",
+                "arguments": {"url": polygons_fileserver, "format": "GeoJSON"},
+                "result": True,
+            }
+        }
+        env = EvalEnv({"backend_implementation": backend_implementation, "version": OPENEO_API_VERSION_DEFAULT})
+        cube = evaluate(pg, env=env, do_dry_run=False)
+        assert cube.geometry_count() == 3
