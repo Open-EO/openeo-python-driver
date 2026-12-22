@@ -33,6 +33,7 @@ from openeo_driver.backend import (
 )
 from openeo_driver.config import get_backend_config
 from openeo_driver.constants import (
+    ASSET_PROPERTY,
     ITEM_LINK_PROPERTY,
     JOB_STATUS,
     PARTIAL_JOB_STATUS,
@@ -275,7 +276,7 @@ def _list_job_results_openeo110(
             stac11=False,
         )
         for asset_key, asset_metadata in result_metadata.assets.items()
-        if asset_metadata.get("asset", True)
+        if asset_metadata.get(ASSET_PROPERTY.ASSET, True)
     }
 
     item_assets = None
@@ -291,7 +292,7 @@ def _list_job_results_openeo110(
                     "type": STAC_ITEM_MEDIA_TYPE,
                 }
             )
-        elif metadata.get("ml_model_metadata", False):
+        elif metadata.get(ASSET_PROPERTY.ML_MODEL_METADATA, False):
             # TODO: Currently we only support one ml_model per batch job.
             ml_model_metadata = metadata
             links.append(
@@ -377,7 +378,7 @@ def _list_job_results_openeo100(
             stac11=False,
         )
         for asset_key, asset_metadata in result_metadata.assets.items()
-        if asset_metadata.get("asset", True)
+        if asset_metadata.get(ASSET_PROPERTY.ASSET, True)
     }
 
     result = {
@@ -528,8 +529,8 @@ def _asset_object(
         )
     )
 
-    if "file:size" not in result_dict and "output_dir" in asset_metadata and local_path:
-        the_file = Path(asset_metadata["output_dir"]) / local_path
+    if "file:size" not in result_dict and ASSET_PROPERTY.OUTPUT_DIR in asset_metadata and local_path:
+        the_file = Path(asset_metadata[ASSET_PROPERTY.OUTPUT_DIR]) / local_path
         if the_file.exists():
             size_in_bytes = the_file.stat().st_size
             result_dict["file:size"] = size_in_bytes
@@ -671,7 +672,7 @@ def _get_job_result_item(*, batch_jobs: BatchJobs, job_id: str, item_id: str, us
 
     asset_key, asset_metadata = next(iter(assets_for_item_id.items()))
 
-    if asset_metadata.get("ml_model_metadata"):
+    if asset_metadata.get(ASSET_PROPERTY.ML_MODEL_METADATA):
         return _download_ml_model_metadata(
             batch_jobs=batch_jobs, job_id=job_id, file_name=DriverMlModel.METADATA_FILE_NAME, user_id=user_id
         )

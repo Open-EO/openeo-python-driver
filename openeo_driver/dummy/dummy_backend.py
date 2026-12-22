@@ -51,7 +51,7 @@ from openeo_driver.backend import (
     UserDefinedProcessesListing,
 )
 from openeo_driver.config import OpenEoBackendConfig
-from openeo_driver.constants import JOB_STATUS, STAC_EXTENSION, DEFAULT_LOG_LEVEL_RETRIEVAL
+from openeo_driver.constants import ASSET_PROPERTY, JOB_STATUS, STAC_EXTENSION, DEFAULT_LOG_LEVEL_RETRIEVAL
 from openeo_driver.datacube import DriverDataCube, DriverMlModel, DriverVectorCube, SaveResultHints
 from openeo_driver.datastructs import StacAsset
 from openeo_driver.dry_run import SourceConstraint
@@ -918,7 +918,7 @@ class DummyBatchJobs(BatchJobs):
             return {
                 "subfolder/output.tiff": {
                     "file:local_path": "subfolder/output.tiff",
-                    "output_dir": f"{self._output_root()}/{job_id}",
+                    ASSET_PROPERTY.OUTPUT_DIR: f"{self._output_root()}/{job_id}",
                     "href": f"{self._output_root()}/{job_id}/subfolder/output.tiff",
                     "type": "image/tiff; application=geotiff",
                     "roles": ["data"],
@@ -934,7 +934,7 @@ class DummyBatchJobs(BatchJobs):
             }
         elif job_id == "j-26032411111111111111111111111111":
             default_json = {
-                "output_dir": f"{self._output_root()}/{job_id}",
+                ASSET_PROPERTY.OUTPUT_DIR: f"{self._output_root()}/{job_id}",
                 "type": "image/tiff; application=geotiff",
                 "roles": ["data"],
                 "bands": [Band(name="NDVI", wavelength_um=1.23)],
@@ -959,7 +959,7 @@ class DummyBatchJobs(BatchJobs):
         return {
             "output.tiff": {
                 "file:local_path": "output.tiff",
-                "output_dir": f"{self._output_root()}/{job_id}",
+                ASSET_PROPERTY.OUTPUT_DIR: f"{self._output_root()}/{job_id}",
                 "href": f"{self._output_root()}/{job_id}/output.tiff",
                 "type": "image/tiff; application=geotiff",
                 "roles": ["data"],
@@ -980,7 +980,7 @@ class DummyBatchJobs(BatchJobs):
             },
             "vectorcube.geojson": {
                 "file:local_path": "vectorcube.geojson",
-                "output_dir": f"{self._output_root()}/{job_id}",
+                ASSET_PROPERTY.OUTPUT_DIR: f"{self._output_root()}/{job_id}",
                 "roles": ["data"],
                 "type": "application/geo+json",
             },
@@ -989,8 +989,8 @@ class DummyBatchJobs(BatchJobs):
                 "href": str(Path(job_id) / "randomforest.model"),
             },
             DriverMlModel.METADATA_FILE_NAME: {
-                "ml_model_metadata": True,
-                "asset": False,
+                ASSET_PROPERTY.ML_MODEL_METADATA: True,
+                ASSET_PROPERTY.ASSET: False,
                 "stac_version": "1.0.0",
                 "stac_extensions": [
                     STAC_EXTENSION.MLMODEL,
