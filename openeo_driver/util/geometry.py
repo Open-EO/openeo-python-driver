@@ -10,6 +10,7 @@ import pyproj
 import shapely.geometry
 import shapely.ops
 from openeo.util import repr_truncate
+from openeo.utils.version import ComparableVersion
 from shapely.geometry import MultiPolygon, Polygon
 from shapely.geometry.base import BaseGeometry
 
@@ -196,6 +197,12 @@ def geojson_to_multipolygon(
     return geometry
 
 
+# Transformer instances are thread-safe starting with pyproj 3.1.
+@lru_cache_if_simple_args(maxsize=64 if ComparableVersion(pyproj.__version__) >= "3.1" else 0)
+def _xy_transformer(from_crs, to_crs) -> pyproj.Transformer:
+    return pyproj.Transformer.from_crs(crs_from=from_crs, crs_to=to_crs, always_xy=True)
+
+
 def reproject_bounding_box(bbox: dict, from_crs: Optional[str], to_crs: str) -> dict:
     """
     Reproject given bounding box dictionary
@@ -211,8 +218,8 @@ def reproject_bounding_box(bbox: dict, from_crs: Optional[str], to_crs: str) -> 
         from_crs = bbox["crs"]
     elif "crs" in bbox:
         assert from_crs == bbox["crs"]
-    tranformer = pyproj.Transformer.from_crs( crs_from=from_crs, crs_to=to_crs, always_xy=True )
-    reprojected = shapely.ops.transform(tranformer.transform, box)
+    transformer = _xy_transformer(from_crs, to_crs)
+    reprojected = shapely.ops.transform(transformer.transform, box)
     return dict(zip(["west", "south", "east", "north"], reprojected.bounds), crs=to_crs)
 
 
@@ -229,9 +236,7 @@ def reproject_geometry(
     :param to_crs: target CRS
     :return: reprojected shapely geometry
     """
-    transformer = pyproj.Transformer.from_crs(
-        crs_from=from_crs, crs_to=to_crs, always_xy=True
-    )
+    transformer = _xy_transformer(from_crs, to_crs)
     return shapely.ops.transform(transformer.transform, geometry)
 
 
@@ -743,7 +748,7 @@ class BoundingBox:
         if crs in self._reproject_cache:
             return self._reproject_cache[crs]
 
-        transformer = pyproj.Transformer.from_crs(crs_from=self.crs, crs_to=crs, always_xy=True)
+        transformer = _xy_transformer(self.crs, crs)
         reprojected = shapely.ops.transform(transformer.transform, self.as_polygon())
         west, south, east, north = reprojected.bounds
 

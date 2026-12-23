@@ -25,7 +25,7 @@ from openeo_driver.util.logging import (
     GlobalExtraLoggingFilter,
     FlaskUserIdLogging,
 )
-from openeo_driver.views import build_app
+from openeo_driver.views import OpenEoApiApp, build_app
 
 pytest_plugins = "pytester"
 
@@ -80,12 +80,29 @@ TEST_APP_CONFIG = dict(
 )
 
 
+class _TestRule(OpenEoApiApp.url_rule_class):
+    # Werkzeug compiles two functions per route on every app creation.
+    # Cache only unbound functions. Rule.compile binds them to each fresh rule,
+    # whose converters and map remain local to the test.
+    _builders = {}
+
+    def _compile_builder(self, append_unknown=True):
+        if self.defaults:
+            # Defaults can be baked into the generated function by a converter.
+            return super()._compile_builder(append_unknown)
+        key = (tuple(self._trace), append_unknown)
+        if key not in self._builders:
+            self._builders[key] = super()._compile_builder(append_unknown)
+        return self._builders[key]
+
+
 @pytest.fixture
 def flask_app(backend_implementation) -> flask.Flask:
-    app = build_app(
-        backend_implementation=backend_implementation,
-        # error_handling=False,
-    )
+    with mock.patch.object(OpenEoApiApp, "url_rule_class", _TestRule):
+        app = build_app(
+            backend_implementation=backend_implementation,
+            # error_handling=False,
+        )
     app.config.from_mapping(TEST_APP_CONFIG)
     return app
 

@@ -635,6 +635,10 @@ def test_mask_cubes_same_crs_ok(dry_run_env, dry_run_tracer, caplog):
     assert "different CRS" not in caplog.text
 
 
+# PROJ builds can differ by one floating-point step for this easting in metres.
+_UTM31_EAST = pytest.approx(1056748.2872412915, abs=1e-9)
+
+
 def test_aggregate_spatial_only(dry_run_env, dry_run_tracer):
     polygon = {"type": "Polygon", "coordinates": [[(0, 0), (3, 5), (8, 2), (0, 0)]]}
     pg = {
@@ -667,7 +671,7 @@ def test_aggregate_spatial_only(dry_run_env, dry_run_tracer):
     assert constraints == {
         "spatial_extent": {
             "crs": "EPSG:32631",
-            "east": 1056748.2872412915,
+            "east": _UTM31_EAST,
             "north": 552664.2968779367,
             "south": 0.0,
             "west": 166021.44308054057,
@@ -675,7 +679,7 @@ def test_aggregate_spatial_only(dry_run_env, dry_run_tracer):
         "aggregate_spatial": {"geometries": DriverVectorCube.from_geojson(polygon)},
         "weak_spatial_extent": {
             "crs": "EPSG:32631",
-            "east": 1056748.2872412915,
+            "east": _UTM31_EAST,
             "north": 552664.2968779367,
             "south": 0.0,
             "west": 166021.44308054057,
@@ -724,7 +728,7 @@ def test_aggregate_spatial_only(dry_run_env, dry_run_tracer):
             {"type": "Polygon", "coordinates": [[(0, 0), (3, 5), (8, 2), (0, 0)]]},
             {
                 "crs": "EPSG:32631",
-                "east": 1056748.2872412915,
+                "east": _UTM31_EAST,
                 "north": 552664.2968779367,
                 "south": 0.0,
                 "west": 166021.44308054057,
@@ -925,7 +929,7 @@ def test_aggregate_spatial_apply_dimension(dry_run_env, dry_run_tracer):
     assert constraints == {
         "spatial_extent": {
             "crs": "EPSG:32631",
-            "east": 1056748.2872412915,
+            "east": _UTM31_EAST,
             "north": 552664.2968779367,
             "south": 0.0,
             "west": 166021.44308054057,
@@ -937,7 +941,7 @@ def test_aggregate_spatial_apply_dimension(dry_run_env, dry_run_tracer):
         "temporal_extent": ("2018-11-01", "2020-02-01"),
         "weak_spatial_extent": {
             "crs": "EPSG:32631",
-            "east": 1056748.2872412915,
+            "east": _UTM31_EAST,
             "north": 552664.2968779367,
             "south": 0.0,
             "west": 166021.44308054057,
@@ -977,7 +981,7 @@ def test_aggregate_spatial_and_filter_bbox(dry_run_env, dry_run_tracer):
         "aggregate_spatial": {"geometries": DriverVectorCube.from_geojson(polygon)},
         "weak_spatial_extent": {
             "crs": "EPSG:32631",
-            "east": 1056748.2872412915,
+            "east": _UTM31_EAST,
             "north": 552664.2968779367,
             "south": 0.0,
             "west": 166021.44308054057,
@@ -1017,7 +1021,7 @@ def test_multiple_filter_spatial(dry_run_env, dry_run_tracer):
     assert constraints == {
         "spatial_extent": {
             "crs": "EPSG:32631",
-            "east": 1056748.2872412915,
+            "east": _UTM31_EAST,
             "north": 552664.2968779367,
             "south": 0.0,
             "west": 166021.44308054057,
@@ -1026,7 +1030,7 @@ def test_multiple_filter_spatial(dry_run_env, dry_run_tracer):
         "resample": {"method": "near", "resolution": (0.25, 0.25), "target_crs": 4326, "align": "upper-left"},
         "weak_spatial_extent": {
             "crs": "EPSG:32631",
-            "east": 1056748.2872412915,
+            "east": _UTM31_EAST,
             "north": 552664.2968779367,
             "south": 0.0,
             "west": 166021.44308054057,
@@ -1124,7 +1128,7 @@ def test_resample_filter_spatial(dry_run_env, dry_run_tracer):
     assert constraints == {
         "spatial_extent": {
             "crs": "EPSG:32631",
-            "east": 1056748.2872412915,
+            "east": _UTM31_EAST,
             "north": 552664.2968779367,
             "south": 0.0,
             "west": 166021.44308054057,
@@ -1133,7 +1137,7 @@ def test_resample_filter_spatial(dry_run_env, dry_run_tracer):
         "resample": {"method": "near", "resolution": (0.25, 0.25), "target_crs": 4326, "align": "upper-left"},
         "weak_spatial_extent": {
             "crs": "EPSG:32631",
-            "east": 1056748.2872412915,
+            "east": _UTM31_EAST,
             "north": 552664.2968779367,
             "south": 0.0,
             "west": 166021.44308054057,
@@ -1278,7 +1282,7 @@ def test_auto_align_without_explicit_resolution(dry_run_env, dry_run_tracer):
         "resample": {"method": "near", "resolution": (0, 0), "target_crs": "EPSG:32632", "align": "upper-left"},
         "spatial_extent": {
             "crs": "EPSG:32631",
-            "east": 1056748.2872412915,
+            "east": _UTM31_EAST,
             "north": 552664.2968779367,
             "south": 11067.273501737884,
             "west": 177164.2952187257,
@@ -1286,7 +1290,7 @@ def test_auto_align_without_explicit_resolution(dry_run_env, dry_run_tracer):
         "filter_spatial": {"geometries": DummyVectorCube.from_geometry(shapely.geometry.shape(polygon))},
         "weak_spatial_extent": {
             "crs": "EPSG:32631",
-            "east": 1056748.2872412915,
+            "east": _UTM31_EAST,
             "north": 552664.2968779367,
             "south": 11067.273501737884,
             "west": 177164.2952187257,
