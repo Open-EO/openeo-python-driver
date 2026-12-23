@@ -21,6 +21,7 @@ from openeo_driver.backend import (
     CollectionsListing,
     BatchJobResultMetadata,
 )
+from openeo_driver.constants import ITEM_LINK_PROPERTY
 from openeo_driver.errors import CollectionNotFoundException
 from openeo_driver.users import User
 
@@ -381,7 +382,7 @@ class TestBatchJobResultMetadata:
         link = {
             "rel": "hello",
             "href": "file://path/to/hello.txt",
-            "_expose_auxiliary": True,
+            ITEM_LINK_PROPERTY.EXPOSE_AUXILIARY: True,
         }
         result_metadata = BatchJobResultMetadata(links=[link])
         assert result_metadata.get_downloadable_by_filename("hello.txt") == link
@@ -391,7 +392,7 @@ class TestBatchJobResultMetadata:
         link = {
             "rel": "hello",
             "href": "file://path/to/hello.txt",
-            "_expose_auxiliary": True,
+            ITEM_LINK_PROPERTY.EXPOSE_AUXILIARY: True,
         }
         item = {
             "type": "Feature",

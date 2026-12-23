@@ -36,7 +36,7 @@ from openeo_driver.backend import (
 )
 from openeo_driver.config import OpenEoBackendConfig
 from openeo_driver.config.util import Exclude
-from openeo_driver.constants import ITEM_LINK_PROPERTY
+from openeo_driver.constants import ASSET_PROPERTY, ITEM_LINK_PROPERTY
 from openeo_driver.datacube import DriverVectorCube
 from openeo_driver.dummy import dummy_backend, dummy_config
 from openeo_driver.dummy.dummy_backend import DummyBackendImplementation, DummyProcessing, DummyProcessRegistry
@@ -2533,7 +2533,7 @@ class TestBatchJobs:
                             "file:local_path": "openEO.tif",
                         },
                         "local.tif": {
-                            "output_dir": "/data/jobs",
+                            ASSET_PROPERTY.OUTPUT_DIR: "/data/jobs",
                             "type": "image/tiff; application=geotiff",
                             "file:local_path": "local.tif",
                         },
@@ -3157,7 +3157,7 @@ class TestBatchJobs:
                                     },
                                     "href": "s3://openeo-data-staging-waw4-1/batch_jobs/j-250605095828442799fdde3c29b5b047/openEO_20231231T214100Z_abs.tif",
                                     "file:local_path": "openEO_20231231T214100Z_abs.tif",
-                                    "output_dir" : "s3://openeo-data-staging-waw4-1/batch_jobs/j-250605095828442799fdde3c29b5b047",
+                                    ASSET_PROPERTY.OUTPUT_DIR: "s3://openeo-data-staging-waw4-1/batch_jobs/j-250605095828442799fdde3c29b5b047",
                                     "data_type": "float64",
                                     "nodata": "nan",
                                     "type": "image/tiff; application=geotiff",
@@ -3373,7 +3373,7 @@ class TestBatchJobs:
                                 # Asset key is not the asset's relative path
                                 "B04": {
                                     "href": str(output_dir / "2023" / "B04.tif"),
-                                    "output_dir": str(output_dir),
+                                    ASSET_PROPERTY.OUTPUT_DIR: str(output_dir),
                                     "file:local_path": "2023/B04.tif",
                                     "roles": ["data"],
                                     "type": "image/tiff; application=geotiff",
@@ -3426,7 +3426,7 @@ class TestBatchJobs:
         (output_dir / "B04.tif").write_bytes(b"B04 data")
         asset = {
             "href": str(output_dir / "B04.tif"),
-            "output_dir": str(output_dir),
+            ASSET_PROPERTY.OUTPUT_DIR: str(output_dir),
             "file:local_path": "B04.tif",
             "roles": ["data"],
         }
@@ -3445,7 +3445,7 @@ class TestBatchJobs:
     @pytest.mark.parametrize("stac11", [False, True])
     def test_get_job_results_missing_file_local_path(self, api110, stac11):
         job_id = "07024ee9-7847-4b8a-b260-6c879a2b3cdc"
-        asset = {"href": "/data/jobs/j-123/B04.tif", "output_dir": "/data/jobs/j-123", "roles": ["data"]}
+        asset = {"href": "/data/jobs/j-123/B04.tif", ASSET_PROPERTY.OUTPUT_DIR: "/data/jobs/j-123", "roles": ["data"]}
         metadata = (
             BatchJobResultMetadata(items={"item": {"id": "item", "assets": {"B04.tif": asset}}}, links=[])
             if stac11
@@ -3509,7 +3509,7 @@ class TestBatchJobs:
                                         "type": "Polygon",
                                     },
                                     "href": "s3://openeo-data-staging-waw4-1/batch_jobs/j-250605095828442799fdde3c29b5b047/openEO_20231231T214100Z.tif",
-                                    "output_dir":"s3://openeo-data-staging-waw4-1/batch_jobs/j-250605095828442799fdde3c29b5b047",
+                                    ASSET_PROPERTY.OUTPUT_DIR: "s3://openeo-data-staging-waw4-1/batch_jobs/j-250605095828442799fdde3c29b5b047",
                                     "file:local_path": "openEO_20231231T214100Z.tif",
                                     "nodata": "nan",
                                     "type": "image/tiff; application=geotiff",
@@ -4149,7 +4149,7 @@ class TestBatchJobs:
                                         "type": "Polygon",
                                     },
                                     "href": f"{output_root}/{job_id}/{filename}",
-                                    "output_dir": f"{output_root}/{job_id}",
+                                    ASSET_PROPERTY.OUTPUT_DIR: f"{output_root}/{job_id}",
                                     "file:local_path": filename,
                                     "nodata": "nan",
                                     "type": "image/tiff; application=geotiff",
@@ -4204,8 +4204,8 @@ class TestBatchJobs:
         link = {
             "rel": "hello",
             "href": href_format(path),
-            "output_dir": str(output_dir),
-            "_expose_auxiliary": True,
+            ASSET_PROPERTY.OUTPUT_DIR: str(output_dir),
+            ITEM_LINK_PROPERTY.EXPOSE_AUXILIARY: True,
         }
 
         jobs = {job_id: {"status": "finished"}}

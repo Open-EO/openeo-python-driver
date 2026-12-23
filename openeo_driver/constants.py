@@ -98,6 +98,18 @@ DEFAULT_LOG_LEVEL_PROCESSING = "info"
 DEFAULT_LOG_LEVEL_RETRIEVAL = "debug"
 
 
+# Internal (non-standard) properties, used to pass information between backend implementations
+# (e.g. openeo-geopyspark-driver) and openeo-python-driver.
+# These are prefixed with an underscore to make them explicit and must not be exposed to the user.
+class ASSET_PROPERTY:
+    # Directory (local path or "s3://" URL) that contains the asset file.
+    OUTPUT_DIR = "_output_dir"
+    # Set to `False` to not list an entry of `BatchJobs.get_result_assets()` as an actual asset.
+    ASSET = "_asset"
+    # Marks an entry of `BatchJobs.get_result_assets()` as ML model metadata.
+    ML_MODEL_METADATA = "_ml_model_metadata"
+
+
 class ITEM_LINK_PROPERTY:
     EXPOSE_AUXILIARY = "_expose_auxiliary"
 

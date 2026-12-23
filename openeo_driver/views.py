@@ -47,6 +47,7 @@ from openeo_driver.config import OpenEoBackendConfig, get_backend_config
 from openeo_driver.constants import (
     DEFAULT_LOG_LEVEL_PROCESSING,
     DEFAULT_LOG_LEVEL_RETRIEVAL,
+    ASSET_PROPERTY,
     ITEM_LINK_PROPERTY,
     JOB_STATUS,
     LINK_REL,
@@ -1063,7 +1064,7 @@ def register_views_batch_jobs(
                 link_root = os.path.dirname(link["href"])
                 if filename in file_paths:
                     result = {
-                        "output_dir": link_root,
+                        ASSET_PROPERTY.OUTPUT_DIR: link_root,
                         "href": filename,
                     }
 
@@ -1081,8 +1082,8 @@ def register_views_batch_jobs(
             return _stream_from_s3(
                 result["href"], filename=filename, mimetype=result.get("type"), bytes_range=request.headers.get("Range")
             )
-        elif "output_dir" in result:
-            out_dir_url = result["output_dir"]
+        elif ASSET_PROPERTY.OUTPUT_DIR in result:
+            out_dir_url = result[ASSET_PROPERTY.OUTPUT_DIR]
             if out_dir_url.startswith("s3://"):
                 # TODO: Would be nice if we could use the s3:// URL directly without splitting into bucket and key.
                 # Ignoring the "s3://" at the start makes it easier to split into the bucket and the rest.
@@ -1093,7 +1094,7 @@ def register_views_batch_jobs(
                     bytes_range=request.headers.get("Range"),
                 )
             else:
-                resp = send_from_directory(result["output_dir"], filename, mimetype=result.get("type"))
+                resp = send_from_directory(result[ASSET_PROPERTY.OUTPUT_DIR], filename, mimetype=result.get("type"))
                 resp.headers['Accept-Ranges'] = 'bytes'
             return resp
         elif "json_response" in result:

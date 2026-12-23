@@ -490,9 +490,6 @@ class BatchJobMetadata(NamedTuple):
 @dataclasses.dataclass(frozen=True)
 class BatchJobResultMetadata:
     # Basic dataclass based wrapper for batch job result metadata (allows cleaner code navigation and discovery)
-    # Asset keys are just identifiers: every asset (in `assets` and in the items of `items`) MUST specify its path
-    # relative to the job's results with a `BatchJobs.ASSET_LOCAL_PATH` property,
-    # unless it has a `BatchJobs.ASSET_PUBLIC_HREF` (or is not an actual asset, e.g. `"asset": False`).
     # TODO: a flat top-level asset list is a deprecated concept, migrate to a proper 'collection -> items -> asset' hierachy
     assets: Dict[str, dict] = dataclasses.field(default_factory=dict)
     items: Dict[str, dict] = dataclasses.field(default_factory=dict)
