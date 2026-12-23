@@ -993,7 +993,7 @@ class TestElasticJobRegistry:
         )
         assert patch_mock.call_count == 1
 
-    def test_job_id_logging(self, requests_mock, oidc_mock, ejr, caplog):
+    def test_job_id_logging(self, requests_mock, oidc_mock, ejr, caplog, simple_time):
         """Check that job_id logging is passed through as logging extra in appropriate places"""
         caplog.set_level(logging.DEBUG)
         caplog.handler.addFilter(ExtraLoggingFilter())
@@ -1077,7 +1077,7 @@ class TestElasticJobRegistry:
         assert "openeo_driver.jobregistry.ejr_api_v1 [job-123] EJR get job data job_id='job-123' user_id='john'" in logs
         assert "openeo_driver.jobregistry.ejr_api_v1 [None] EJR health check {'ok': 'yep'}" in logs
 
-    def test_connection_error_logging(self, requests_mock, oidc_mock, ejr, caplog):
+    def test_connection_error_logging(self, requests_mock, oidc_mock, ejr, caplog, simple_time):
         """Test connection/timeout errors, which happen before any response is received."""
         requests_mock.post(
             f"{self.EJR_API_URL}/jobs/search",

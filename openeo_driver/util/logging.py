@@ -13,8 +13,6 @@ from typing import Dict, List, Optional, Union, Callable
 import flask
 import pythonjsonlogger.jsonlogger
 
-from openeo_driver.utils import generate_unique_id
-
 _log = logging.getLogger(__name__)
 
 LOGGING_CONTEXT_FLASK = "flask"
@@ -273,6 +271,9 @@ class FlaskRequestCorrelationIdLogging(logging.Filter):
     @classmethod
     def _build_request_id(cls) -> str:
         """Generate/extract request correlation id."""
+        # Keep logging-only processes from importing the openEO client and pandas.
+        from openeo_driver.utils import generate_unique_id
+
         # TODO: get correlation id "from upstream/context" (e.g. nginx headers)
         return generate_unique_id(prefix="r")
 

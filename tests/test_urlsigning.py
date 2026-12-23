@@ -1,5 +1,3 @@
-import time
-
 import pytest
 
 from openeo_driver.errors import CredentialsInvalidException, ResultLinkExpiredException
@@ -32,13 +30,14 @@ def test_signer_basic(expiration):
         )
 
 
-def test_signer_expiration():
+def test_signer_expiration(time_machine):
+    time_machine.move_to("2025-01-01T00:00:00Z", tick=False)
     signer = UrlSigner(secret="$s3cr3t", expiration=1)
     expires = signer.get_expires()
     signature = signer.sign_job_asset(job_id="job1", user_id="john", filename="res.tiff", expires=expires)
 
     signer.verify_job_asset(signature=signature, job_id="job1", user_id="john", filename="res.tiff", expires=expires)
-    time.sleep(1.1)
+    time_machine.shift(1.1)
     with pytest.raises(ResultLinkExpiredException):
         signer.verify_job_asset(
             signature=signature, job_id="job1", user_id="john", filename="res.tiff", expires=expires
