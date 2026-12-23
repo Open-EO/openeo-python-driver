@@ -369,7 +369,9 @@ def test_merge_derived_from_links_is_fast_for_large_collection():
         )
         collection.set_self_href(f"/workspace/{collection_id}/collection.json")
         for i in range(item_count):
-            collection.add_item(Item(id=f"item{i}", geometry=None, bbox=None, datetime=now_utc(), properties={}))
+            # Model the unresolved item links in a collection loaded from disk.
+            # The hierarchy traversal still has to examine all these links.
+            collection.add_link(Link(rel=RelType.ITEM, target=f"/workspace/{collection_id}/item{i}.json"))
         for href in derived_from_hrefs:
             collection.add_link(Link(rel=RelType.DERIVED_FROM, target=href))
         return collection
