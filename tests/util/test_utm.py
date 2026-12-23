@@ -1,10 +1,14 @@
+from unittest import mock
+
 import pyproj
 import pytest
 import shapely.geometry
+import shapely.ops
 
 from openeo_driver.util.utm import (
     auto_utm_epsg,
     auto_utm_epsg_for_geometry,
+    geometry_to_crs,
     utm_zone_from_epsg,
     is_auto_utm_crs,
     is_utm_crs,
@@ -71,3 +75,18 @@ def test_utm_zone_from_epsg(epsg, expected):
             utm_zone_from_epsg(epsg)
     else:
         assert utm_zone_from_epsg(epsg) == expected
+
+
+def test_geometry_to_crs_multipolygon():
+    geometry = shapely.geometry.MultiPolygon(
+        [
+            shapely.geometry.box(500000, 5600000, 500100, 5600100),
+            shapely.geometry.box(500200, 5600200, 500300, 5600300),
+        ]
+    )
+    transformer = pyproj.Transformer.from_crs("EPSG:32631", "EPSG:4326", always_xy=True)
+    expected = shapely.ops.transform(transformer.transform, geometry)
+    with mock.patch.object(pyproj.Transformer, "from_crs", wraps=pyproj.Transformer.from_crs) as from_crs:
+        result = geometry_to_crs(geometry, "EPSG:32631", "EPSG:4326")
+    assert result.equals_exact(expected, tolerance=0)
+    from_crs.assert_called_once_with("EPSG:32631", "EPSG:4326", always_xy=True)

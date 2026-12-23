@@ -275,12 +275,13 @@ def build_app(
         )
 
     app.register_blueprint(bp, url_prefix='/openeo', name="openeo_old")  # TODO: do we still need this?
-    app.register_blueprint(bp, url_prefix='/openeo/<version>')
+    versioned_prefix = "/openeo/<version>"
+    app.register_blueprint(bp, url_prefix=versioned_prefix)
 
     # Build endpoint metadata dictionary
     # TODO: find another way to pass this to `index()`
     global _openeo_endpoint_metadata
-    _openeo_endpoint_metadata = api_reg.get_path_metadata(bp)
+    _openeo_endpoint_metadata = api_reg.get_path_metadata(bp, app=app, url_prefix=versioned_prefix)
 
     # Load flask settings from config.
     app.config.from_mapping(get_backend_config().flask_settings)
@@ -367,20 +368,30 @@ class EndpointRegistry:
             # Argument-less decorator call: we already have the function to wrap, use default options.
             return self.add_endpoint(view_func)
 
-    def get_path_metadata(self, blueprint: Blueprint) -> List[Tuple[str, set, EndpointMetadata]]:
+    def get_path_metadata(
+        self, blueprint: Blueprint, *, app: Optional[Flask] = None, url_prefix: str = ""
+    ) -> List[Tuple[str, set, EndpointMetadata]]:
         """
         Join registered blueprint routes with endpoint metadata
-        and get a listing of (path, methods, metadata) tuples
-        :return:
+        and get a listing of (path, methods, metadata) tuples.
+        If the blueprint is already registered on an app under its own name,
+        reuse that app's rules and remove the registration's URL prefix.
         """
-        app = Flask("dummy")
-        app.register_blueprint(blueprint)
+        if app is None:
+            app = Flask("dummy")
+            app.register_blueprint(blueprint)
         metadata = []
         for rule in app.url_map.iter_rules():
             if rule.endpoint.startswith(blueprint.name + '.'):
                 name = rule.endpoint.split('.', 1)[1]
                 if name in self._endpoints:
-                    metadata.append((rule.rule, rule.methods.difference({'HEAD', 'OPTIONS'}), self._endpoints[name]))
+                    metadata.append(
+                        (
+                            rule.rule.removeprefix(url_prefix),
+                            rule.methods.difference({"HEAD", "OPTIONS"}),
+                            self._endpoints[name],
+                        )
+                    )
         return metadata
 
     @staticmethod

@@ -1357,6 +1357,12 @@ class TestCollections:
         }
 
 
+@pytest.fixture(scope="module")
+def stac_validator():
+    # Reuse the downloaded schemas while validating every response independently.
+    return pystac.validation.stac_validator.JsonSchemaSTACValidator()
+
+
 class TestBatchJobs:
     AUTH_HEADER = TEST_USER_AUTH_HEADER
 
@@ -2565,7 +2571,7 @@ class TestBatchJobs:
             {"url_signer": UrlSigner(secret="123&@#")},
         ],
     )
-    def test_get_job_results_signed_110(self, api110, flask_app, backend_config_overrides):
+    def test_get_job_results_signed_110(self, api110, flask_app, backend_config_overrides, stac_validator):
         with self._fresh_job_registry():
             dummy_backend.DummyBatchJobs._update_status(
                 job_id="07024ee9-7847-4b8a-b260-6c879a2b3cdc", user_id=TEST_USER, status="finished"
@@ -2661,7 +2667,7 @@ class TestBatchJobs:
                 "openeo:status": "finished",
             }
 
-        pystac.validation.stac_validator.JsonSchemaSTACValidator().validate(
+        stac_validator.validate(
             stac_dict=resp_data,
             stac_object_type=pystac.STACObjectType.COLLECTION,
             stac_version=resp_data.get("stac_version", "1.0.0"),
@@ -4223,7 +4229,7 @@ class TestBatchJobs:
 
     @mock.patch("time.time", mock.MagicMock(return_value=1234))
     @pytest.mark.parametrize("backend_config_overrides", [{"url_signer": UrlSigner(secret="123&@#", expiration=1000)}])
-    def test_get_job_result_item(self, flask_app, api110, backend_config_overrides):
+    def test_get_job_result_item(self, flask_app, api110, backend_config_overrides, stac_validator):
         with self._fresh_job_registry():
             resp = api110.get(
                 "/jobs/53c71345-09b4-46b4-b6b0-03fd6fe1f199/results/items/output.tiff", headers=self.AUTH_HEADER
@@ -4282,7 +4288,7 @@ class TestBatchJobs:
         }
         assert resp.headers["Content-Type"] == "application/geo+json"
 
-        pystac.validation.stac_validator.JsonSchemaSTACValidator().validate(
+        stac_validator.validate(
             stac_dict=resp_data,
             stac_object_type=pystac.STACObjectType.ITEM,
             stac_version=resp_data.get("stac_version", "1.0.0"),
@@ -4319,7 +4325,14 @@ class TestBatchJobs:
         ],
     )
     def test_get_vector_cube_job_result_item(
-        self, flask_app, api110, vector_item_id, vector_asset_media_type, backend_config_overrides, expected_asset_href
+        self,
+        flask_app,
+        api110,
+        vector_item_id,
+        vector_asset_media_type,
+        backend_config_overrides,
+        expected_asset_href,
+        stac_validator,
     ):
         vector_asset_filename = vector_item_id
 
@@ -4381,14 +4394,14 @@ class TestBatchJobs:
 
         assert resp.headers["Content-Type"] == "application/geo+json"
 
-        pystac.validation.stac_validator.JsonSchemaSTACValidator().validate(
+        stac_validator.validate(
             stac_dict=resp_data,
             stac_object_type=pystac.STACObjectType.ITEM,
             stac_version=resp_data.get("stac_version", "1.0.0"),
             extensions=resp_data.get("stac_extensions", []),
         )
 
-    def test_get_job_result_item_with_temporal_extent_on_asset(self, flask_app, api110):
+    def test_get_job_result_item_with_temporal_extent_on_asset(self, flask_app, api110, stac_validator):
         with self._fresh_job_registry():
             resp = api110.get(
                 f"/jobs/j-24083059866540a38cab32b028be0ab5/results/items/timeseries.parquet", headers=self.AUTH_HEADER
@@ -4447,7 +4460,7 @@ class TestBatchJobs:
 
         assert resp.headers["Content-Type"] == "application/geo+json"
 
-        pystac.validation.stac_validator.JsonSchemaSTACValidator().validate(
+        stac_validator.validate(
             stac_dict=resp_data,
             stac_object_type=pystac.STACObjectType.ITEM,
             stac_version=resp_data.get("stac_version", "1.0.0"),
@@ -4784,6 +4797,7 @@ def test_endpoint_registry():
     app.register_blueprint(bp, url_prefix="/bar")
 
     result = endpoint.get_path_metadata(bp)
+    assert endpoint.get_path_metadata(bp, app=app, url_prefix="/bar") == result
 
     # Check metadata
     assert len(result) == 3

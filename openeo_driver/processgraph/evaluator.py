@@ -134,7 +134,7 @@ def evaluate(
         )
         dry_run_result = convert_node(top_level_node, env=dry_run_env)
         source_constraints = dry_run_tracer.get_source_constraints()
-        _log.info(f"Dry run extracted {len(source_constraints)} source constraints: {source_constraints}")
+        _log.info("Dry run extracted %d source constraints: %s", len(source_constraints), source_constraints)
 
         env = env.push({ENV_SOURCE_CONSTRAINTS: source_constraints})
 

@@ -89,11 +89,9 @@ def geometry_to_crs(geometry: BaseGeometry, crs_from, crs_to):
         return geometry
 
     # Construct a function for projecting coordinates
-    proj_from = pyproj.Proj(crs_from)
-    proj_to = pyproj.Proj(crs_to)
+    transformer = pyproj.Transformer.from_crs(crs_from, crs_to, always_xy=True)
 
     def project(x, y, z=0):
-        transformer = pyproj.Transformer.from_crs(crs_from, crs_to, always_xy=True)
         return transformer.transform(x, y)
 
     # And apply to all coordinates in the geometry
