@@ -276,6 +276,7 @@ ENV_DRY_RUN_TRACER = "dry_run_tracer"
 ENV_FINAL_RESULT = "final_result"
 ENV_SAVE_RESULT = "save_result"
 ENV_MAX_BUFFER = "max_buffer"
+ENV_AGGREGATE_SPATIAL_FILTER_BBOX = "aggregate_spatial_filter_bbox"
 
 
 class SimpleProcessing(Processing):

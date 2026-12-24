@@ -8,9 +8,9 @@ from openeo.metadata import CollectionMetadata
 from openeo_driver import dry_run
 from openeo_driver.datacube import DriverDataCube, DriverMlModel, DriverVectorCube
 from openeo_driver.dry_run import DryRunDataTracer
-from openeo_driver.errors import FeatureUnsupportedException, ProcessParameterInvalidException
+from openeo_driver.errors import FeatureUnsupportedException, OpenEOApiException, ProcessParameterInvalidException
 from openeo_driver.processes import ProcessArgs
-from openeo_driver.processgraph.load_params import _extract_load_parameters
+from openeo_driver.processgraph.load_params import _extract_load_parameters, _extract_vector_spatial_extent
 from openeo_driver.processgraph.registry import (
     ENV_DRY_RUN_TRACER,
     ENV_SAVE_RESULT,
@@ -252,6 +252,9 @@ def load_uploaded_files(args: ProcessArgs, env: EvalEnv) -> Union[DriverVectorCu
     options = args.get_optional("options", default={})
 
     if DriverVectorCube.from_fiona_supports(format):
+        # TODO https://github.com/Open-EO/openeo-python-driver/issues/487: also return a lazy `DryRunVectorCube` in the dry run (like `load_url`),
+        #       to avoid loading the full vector data in the dry run,
+        #       and use `_extract_vector_spatial_extent` in the real run to only load the needed features.
         return DriverVectorCube.from_fiona(paths, driver=format, options=options)
     else:
         dry_run_tracer: DryRunDataTracer = env.get(ENV_DRY_RUN_TRACER)
@@ -293,7 +296,27 @@ def load_url(args: ProcessArgs, env: EvalEnv) -> DriverVectorCube:
     options = args.get_optional("options", default={})
 
     if DriverVectorCube.from_fiona_supports(format):
-        return DriverVectorCube.from_fiona(paths=[url], driver=format, options=options)
+        dry_run_tracer: DryRunDataTracer = env.get(ENV_DRY_RUN_TRACER)
+        if dry_run_tracer:
+            cube = dry_run_tracer.load_url(url=url, format=format, options=options, pg_node_id=args.pg_node_id)
+            # Fail early (in the dry run) on invalid options or unreadable data
+            cube.check_readable()
+            return cube
+        source_id = dry_run.DataSource.load_url(
+            url=url, format=format, options=options, pg_node_id=args.pg_node_id
+        ).get_source_id()
+        bbox = _extract_vector_spatial_extent(env, source_id=source_id)
+        if bbox is not None:
+            _log.info(f"load_url: only loading features of {url!r} intersecting {bbox}")
+            options = {**options, "bbox": list(bbox.as_wsen_tuple()), "bbox_crs": bbox.crs}
+        cube = DriverVectorCube.from_fiona(paths=[url], driver=format, options=options)
+        if bbox is not None and cube.geometry_count() == 0:
+            raise OpenEOApiException(
+                code="NoDataAvailable",
+                status_code=400,
+                message=f"load_url: no features of {url!r} within the spatial extent of the processed data ({bbox}).",
+            )
+        return cube
     else:
         raise FeatureUnsupportedException(f"Loading format {format!r} is not supported")
 

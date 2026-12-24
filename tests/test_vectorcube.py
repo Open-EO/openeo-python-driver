@@ -11,7 +11,7 @@ from shapely.geometry import MultiPolygon, Point, Polygon
 import dirty_equals
 from openeo_driver.datacube import DriverVectorCube
 from openeo_driver.errors import OpenEOApiException
-from openeo_driver.testing import ApproxGeometry, DictSubSet, IsNan, ApproxGeoJSONByBounds
+from openeo_driver.testing import ApproxGeometry, DictSubSet, IsNan, ApproxGeoJSONByBounds, ephemeral_fileserver
 from openeo_driver.util.geometry import as_geojson_feature_collection
 from openeo_driver.utils import EvalEnv, read_json
 
@@ -1262,3 +1262,91 @@ class TestDriverVectorCubeFromFiona:
         DriverVectorCube.from_fiona(paths=[s3_url], driver="FGB")
 
         assert captured_paths == ["/vsis3/eodata/some/path/file.fgb"]
+
+
+class TestDriverVectorCubeFromFionaBbox:
+    """`bbox` option of `DriverVectorCube.from_fiona`: only load features intersecting the bbox."""
+
+    @pytest.fixture
+    def gdf(self) -> gpd.GeoDataFrame:
+        return gpd.GeoDataFrame(
+            {"id": ["a", "b", "c", "l"], "value": [1, 2, 3, 4]},
+            geometry=[
+                Point(0, 0),
+                Point(1, 1),
+                Point(10, 10),
+                # L-shape: envelope intersects bbox [0.5, 0.5, 2, 2], but geometry itself doesn't
+                Polygon([(3, 0), (4, 0), (4, 4), (0, 4), (0, 3), (3, 3)]),
+            ],
+            crs="EPSG:4326",
+        )
+
+    @pytest.mark.parametrize(
+        ["driver", "filename", "write_kwargs"],
+        [
+            ("GeoJSON", "data.geojson", {"driver": "GeoJSON"}),
+            ("GPKG", "data.gpkg", {"driver": "GPKG"}),
+            ("FlatGeobuf", "data.fgb", {"driver": "FlatGeobuf"}),
+            ("parquet", "data.parquet", None),
+            ("parquet", "data-covering.parquet", {"write_covering_bbox": True}),
+        ],
+    )
+    def test_bbox(self, gdf, tmp_path, driver, filename, write_kwargs):
+        path = tmp_path / filename
+        if driver == "parquet":
+            gdf.to_parquet(path, **(write_kwargs or {}))
+        else:
+            gdf.to_file(path, **write_kwargs)
+
+        vc = DriverVectorCube.from_fiona([str(path)], driver=driver, options={"bbox": [0.5, 0.5, 2, 2]})
+        assert list(vc.get_geometries()) == [Point(1, 1)]
+        assert vc.get_cube().to_dict()["data"] == [[2]]
+
+    def test_bbox_crs(self, gdf, tmp_path):
+        path = tmp_path / "data.geojson"
+        gdf.to_file(path, driver="GeoJSON")
+        # bbox around (1, 1) lon/lat in UTM zone 31N
+        vc = DriverVectorCube.from_fiona(
+            [str(path)],
+            driver="GeoJSON",
+            options={"bbox": [276000, 100000, 300000, 120000], "bbox_crs": "EPSG:32631"},
+        )
+        assert list(vc.get_geometries()) == [Point(1, 1)]
+
+    def test_bbox_projected_file(self, gdf, tmp_path):
+        path = tmp_path / "data.parquet"
+        gdf.to_crs("EPSG:32631").to_parquet(path, write_covering_bbox=True)
+        vc = DriverVectorCube.from_fiona([str(path)], driver="parquet", options={"bbox": [0.5, 0.5, 2, 2]})
+        assert vc.geometry_count() == 1
+        assert vc.get_crs().to_epsg() == 32631
+
+    def test_bbox_parquet_covering_pushdown(self, gdf, tmp_path, monkeypatch):
+        path = tmp_path / "data.parquet"
+        gdf.to_parquet(path, write_covering_bbox=True)
+        real_read_parquet = gpd.read_parquet
+        calls = []
+
+        def read_parquet(*args, **kwargs):
+            calls.append(kwargs)
+            return real_read_parquet(*args, **kwargs)
+
+        monkeypatch.setattr(gpd, "read_parquet", read_parquet)
+        DriverVectorCube.from_fiona([str(path)], driver="parquet", options={"bbox": [0.5, 0.5, 2, 2]})
+        assert calls == [{"bbox": (0.5, 0.5, 2.0, 2.0)}]
+
+    def test_bbox_parquet_http(self, gdf, tmp_path):
+        gdf.to_parquet(tmp_path / "data.parquet", write_covering_bbox=True)
+        with ephemeral_fileserver(tmp_path) as fileserver_root:
+            vc = DriverVectorCube.from_fiona(
+                [f"{fileserver_root}/data.parquet"], driver="parquet", options={"bbox": [0.5, 0.5, 2, 2]}
+            )
+        assert list(vc.get_geometries()) == [Point(1, 1)]
+
+    @pytest.mark.parametrize("bbox", [[1, 2, 3], "1,2,3,4", [3, 0, 1, 1], [0, 3, 1, 1], [0, 0, "1", 1]])
+    def test_bbox_invalid(self, gdf, tmp_path, bbox):
+        path = tmp_path / "data.geojson"
+        gdf.to_file(path, driver="GeoJSON")
+        with pytest.raises(OpenEOApiException, match="Invalid 'bbox' option") as exc_info:
+            DriverVectorCube.from_fiona([str(path)], driver="GeoJSON", options={"bbox": bbox})
+        assert exc_info.value.code == "load_url_reading_error"
+        assert exc_info.value.status_code == 400

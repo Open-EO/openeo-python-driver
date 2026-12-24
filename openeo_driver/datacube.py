@@ -1,9 +1,10 @@
 from __future__ import annotations
 import abc
 import inspect
-import io
+import json
 import logging
 import re
+import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
@@ -283,6 +284,39 @@ class VectorCubeError(InternalException):
         super(VectorCubeError, self).__init__(message=message)
 
 
+def read_geoparquet_info(location: Union[str, Path]) -> Optional[dict]:
+    """
+    Read GeoParquet metadata from the Parquet footer (without reading the data itself).
+
+    :return: dict with "crs" (pyproj CRS of the primary geometry column, or None),
+        "has_bbox_covering", "bbox" (as listed in the metadata, possibly None) and "num_rows",
+        or None if the metadata could not be read.
+    """
+    try:
+        import pyarrow.parquet
+
+        if isinstance(location, str) and "://" in location:
+            import pyarrow.fs
+
+            filesystem, path = pyarrow.fs.FileSystem.from_uri(location)
+            parquet_file = pyarrow.parquet.ParquetFile(filesystem.open_input_file(path))
+        else:
+            parquet_file = pyarrow.parquet.ParquetFile(str(location))
+        geo = json.loads(parquet_file.schema_arrow.metadata[b"geo"])
+        column = geo["columns"][geo["primary_column"]]
+        # Per the GeoParquet spec: missing "crs" means OGC:CRS84, an explicit null means "unknown".
+        crs = CRS.from_user_input(column["crs"]) if column.get("crs", "OGC:CRS84") is not None else None
+        return {
+            "crs": crs,
+            "has_bbox_covering": "bbox" in column.get("covering", {}),
+            "bbox": column.get("bbox"),
+            "num_rows": parquet_file.metadata.num_rows,
+        }
+    except Exception as e:
+        log.warning(f"Failed to read GeoParquet metadata from {location!r}: {e!r}")
+        return None
+
+
 class DriverVectorCube:
     """
     Base class for driver-side 'vector cubes'
@@ -455,7 +489,15 @@ class DriverVectorCube:
         driver: Optional[str] = None,
         options: Optional[dict] = None,
     ) -> "DriverVectorCube":
-        """Factory to load vector cube data using fiona/GeoPandas."""
+        """
+        Factory to load vector cube data using fiona/GeoPandas.
+
+        Supported options:
+        - "columns_for_cube": which feature properties to include in the cube part
+        - "bbox": optional ``[west, south, east, north]`` spatial filter:
+          only features intersecting this bbox are loaded (where possible, filtering is done while reading).
+        - "bbox_crs": CRS of the "bbox" option (default: "EPSG:4326")
+        """
         if len(paths) != 1:
             # TODO #114 EP-3981: support multiple paths
             raise FeatureUnsupportedException(message="Loading a vector cube from multiple files is not supported")
@@ -463,12 +505,16 @@ class DriverVectorCube:
         # TODO #114 EP-3981: lazy loading like/with DelayedVector
         # note for GeoJSON: will consider Feature.id as well as Feature.properties.id
         try:
+            bbox_filter = cls._bbox_filter_from_options(options)
             if driver and "parquet" == driver.lower():
-                return cls.from_parquet(paths=paths, columns_for_cube=columns_for_cube)
+                return cls.from_parquet(paths=paths, columns_for_cube=columns_for_cube, bbox_filter=bbox_filter)
             else:
                 normalized_driver = cls._DRIVER_ALIASES.get(driver.lower(), driver) if driver else driver
                 resolved_path = cls._resolve_s3_path(str(paths[0]))
-                gdf = gpd.read_file(resolved_path, driver=normalized_driver, on_invalid="fix")
+                read_kwargs = {"bbox": bbox_filter} if bbox_filter is not None else {}
+                gdf = gpd.read_file(resolved_path, driver=normalized_driver, on_invalid="fix", **read_kwargs)
+                if bbox_filter is not None:
+                    gdf = cls._filter_intersecting(gdf, bbox_filter)
                 return cls.from_geodataframe(gdf, columns_for_cube=columns_for_cube)
         except Exception as e:
             if not isinstance(e, OpenEOApiException):
@@ -479,10 +525,43 @@ class DriverVectorCube:
 
 
     @classmethod
+    def _bbox_filter_from_options(cls, options: Optional[dict]) -> Optional[GeoSeries]:
+        """
+        Build the optional spatial read filter from the "bbox" (and "bbox_crs") load options.
+
+        :return: None (no filtering) or a GeoSeries with a single (densified) bbox polygon and its CRS
+        """
+        bbox = (options or {}).get("bbox")
+        if bbox is None:
+            return None
+        if not (
+            isinstance(bbox, (list, tuple))
+            and len(bbox) == 4
+            and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in bbox)
+        ):
+            raise ValueError(f"Invalid 'bbox' option {bbox!r}: expected [west, south, east, north].")
+        west, south, east, north = bbox
+        if west > east or south > north:
+            raise ValueError(f"Invalid 'bbox' option {bbox!r}: expected west <= east and south <= north.")
+        polygon = shapely.geometry.box(west, south, east, north)
+        size = max(east - west, north - south)
+        if size > 0:
+            # Densify, so that the bbox edges stay accurate after reprojection to the file CRS.
+            polygon = polygon.segmentize(max_segment_length=size / 64)
+        return GeoSeries([polygon], crs=options.get("bbox_crs", "EPSG:4326"))
+
+    @classmethod
+    def _filter_intersecting(cls, data: GeoDataFrame, bbox_filter: GeoSeries) -> GeoDataFrame:
+        """Only keep the features that intersect the bbox filter (no clipping)."""
+        region = bbox_filter.to_crs(data.crs or cls.CRS_LAT_LNG).iloc[0]
+        return data[data.intersects(region)].reset_index(drop=True)
+
+    @classmethod
     def from_parquet(
         cls,
         paths: List[Union[str, Path]],
         columns_for_cube: Union[List[str], str] = COLUMN_SELECTION_NUMERICAL,
+        bbox_filter: Optional[GeoSeries] = None,
     ):
         if len(paths) != 1:
             # TODO #114 EP-3981: support multiple paths
@@ -492,12 +571,32 @@ class DriverVectorCube:
 
         location = paths[0]
         if isinstance(location, str) and location.startswith("http"):
-            resp = requests.get(location, stream=True)
-            resp.raw.decode_content = True
-            location = io.BytesIO(resp.raw.read())
-        df = gpd.read_parquet(location)
+            # Stream to a temporary file (instead of memory), so that only the (filtered) data ends up in memory.
+            with tempfile.TemporaryDirectory(prefix="openeo-parquet-") as tmp_dir:
+                local_path = Path(tmp_dir) / "data.parquet"
+                with requests.get(location, stream=True) as resp:
+                    resp.raise_for_status()
+                    with local_path.open("wb") as f:
+                        for chunk in resp.iter_content(chunk_size=1024 * 1024):
+                            f.write(chunk)
+                df = cls._read_parquet(local_path, bbox_filter=bbox_filter)
+        else:
+            df = cls._read_parquet(location, bbox_filter=bbox_filter)
         log.info(f"Read geoparquet from {location} crs {df.crs} length {len(df)}")
         return cls.from_geodataframe(df, columns_for_cube=columns_for_cube)
+
+    @classmethod
+    def _read_parquet(cls, location: Union[str, Path], bbox_filter: Optional[GeoSeries] = None) -> GeoDataFrame:
+        if bbox_filter is None:
+            return gpd.read_parquet(location)
+        info = read_geoparquet_info(location)
+        if info and info["has_bbox_covering"]:
+            # Row group pruning based on the GeoParquet 1.1 bbox covering column
+            bbox = tuple(bbox_filter.to_crs(info["crs"] or cls.CRS_LAT_LNG).total_bounds)
+            df = gpd.read_parquet(location, bbox=bbox)
+        else:
+            df = gpd.read_parquet(location)
+        return cls._filter_intersecting(df, bbox_filter)
 
     @classmethod
     def _convert_crs84(cls, df: GeoDataFrame):

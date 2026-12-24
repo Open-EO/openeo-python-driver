@@ -13,7 +13,7 @@ import openeo.udf
 from openeo.util import rfc3339
 
 from openeo_driver.datacube import DriverDataCube, DriverVectorCube, SupportsRunUdf
-from openeo_driver.dry_run import DryRunDataCube, DryRunDataTracer
+from openeo_driver.dry_run import DryRunDataCube, DryRunDataTracer, restrict_vector_extent_to_raster
 from openeo_driver.errors import (
     FeatureUnsupportedException,
     OpenEOApiException,
@@ -22,6 +22,7 @@ from openeo_driver.errors import (
 from openeo_driver.processes import ProcessArgs
 from openeo_driver.processgraph.evaluator import resolve_child_parameters
 from openeo_driver.processgraph.registry import (
+    ENV_AGGREGATE_SPATIAL_FILTER_BBOX,
     ENV_DRY_RUN_TRACER,
     process,
     process_registry_100,
@@ -156,6 +157,7 @@ def apply_polygon(args: ProcessArgs, env: EvalEnv) -> DriverDataCube:
     context = args.get_optional("context", default=None)
 
     if isinstance(geometries, DriverVectorCube):
+        restrict_vector_extent_to_raster(data_cube, geometries)
         polygon = geometries.to_multipolygon()
     elif isinstance(geometries, shapely.geometry.base.BaseGeometry):
         polygon = MultiPolygon(geometries)
@@ -263,6 +265,7 @@ def mask_polygon(args: ProcessArgs, env: EvalEnv) -> DriverDataCube:
     inside = args.get_optional("inside", default=False)
 
     if isinstance(mask_geom, DriverVectorCube):
+        restrict_vector_extent_to_raster(cube, mask_geom)
         polygon = mask_geom.to_multipolygon()
     elif isinstance(mask_geom, dict) and "type" in mask_geom:
         polygon = geojson_to_multipolygon(mask_geom)
@@ -362,7 +365,7 @@ def filter_spatial(args: ProcessArgs, env: EvalEnv) -> DriverDataCube:
                 ]
                 geometries = MultiPolygon(polygons)
     elif isinstance(geometries, DriverVectorCube):
-        pass
+        restrict_vector_extent_to_raster(cube, geometries)
     else:
         raise NotImplementedError("filter_spatial does not support {g!r}".format(g=geometries))
     return cube.filter_spatial(geometries)
@@ -477,7 +480,8 @@ def aggregate_spatial(args: ProcessArgs, env: EvalEnv) -> DriverDataCube:
     geoms = args.get_required("geometries")
 
     if isinstance(geoms, DriverVectorCube):
-        pass
+        if env.get(ENV_AGGREGATE_SPATIAL_FILTER_BBOX, False):
+            restrict_vector_extent_to_raster(cube, geoms)
     elif isinstance(geoms, DryRunDataCube):
         geoms = DriverVectorCube(geometries=gpd.GeoDataFrame(geometry=[]), cube=None)
     elif isinstance(geoms, dict):

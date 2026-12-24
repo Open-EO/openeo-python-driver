@@ -16,6 +16,8 @@ The architecture consists of these classes:
     and records what happens to this single data source (filter_temporal, filter_bbox, ...)
 - DryRunDataTracer: observer that keeps track of all data traces during a dry run
 - DryRunDataCube: dummy data cube that is passed around during (dry-run) processing
+- DryRunVectorCube: lazy vector cube (e.g. from `load_url`) that answers metadata queries
+    without loading the actual vector data, and also keeps track of data traces
 - PropagationRule: declarative rule describing how a constraint propagates from leaf
     operations back to the source (inspired by rule-based query optimizers like Catalyst/Calcite).
     A set of PROPAGATION_RULES drives the constraint extraction in
@@ -48,6 +50,8 @@ import typing
 
 import numpy
 import shapely.geometry.base
+import xarray
+from geopandas import GeoDataFrame
 from openeo.metadata import (
     Band,
     BandDimension,
@@ -66,7 +70,7 @@ import shapely.ops
 from openeo.utils.normalize import normalize_resample_resolution
 from openeo_driver import filter_properties
 from openeo_driver.constants import RESAMPLE_SPATIAL_ALIGN_DEFAULT
-from openeo_driver.datacube import DriverDataCube, DriverVectorCube
+from openeo_driver.datacube import DriverDataCube, DriverVectorCube, read_geoparquet_info
 from openeo_driver.datastructs import ResolutionMergeArgs, SarBackscatterArgs
 from openeo_driver.errors import FeatureUnsupportedException, OpenEOApiException
 from openeo_driver.util.geometry import (
@@ -74,6 +78,7 @@ from openeo_driver.util.geometry import (
     GeometryBufferer,
     is_auto_utm_crs,
     geojson_to_geometry, reproject_geometry,
+    spatial_extent_union,
 )
 import openeo_driver.stac.datacube
 from openeo_driver.utils import EvalEnv, to_hashable
@@ -189,6 +194,8 @@ class SourceId(typing.NamedTuple):
 # TODO encapsulate in real classes?
 SourceConstraint = Tuple[SourceId, dict]
 
+VECTOR_SOURCE_PROCESSES = frozenset({"load_url"})
+
 
 class DataTraceBase:
     """Base class for data traces."""
@@ -293,6 +300,11 @@ class DataSource(DataTraceBase):
     def load_result(cls, job_id: str) -> "DataSource":
         """Factory for a `load_result` DataSource."""
         return cls(process="load_result", arguments=(job_id,))
+
+    @classmethod
+    def load_url(cls, url: str, format: str, options: dict, pg_node_id: Optional[str] = None) -> "DataSource":
+        """Factory for a `load_url` DataSource."""
+        return cls(process="load_url", arguments=(url, format, options), pg_node_id=pg_node_id)
 
     @classmethod
     def load_stac(
@@ -429,6 +441,17 @@ class DryRunDataTracer:
             ],
         )
         return DryRunDataCube(traces=[trace], data_tracer=self, metadata=metadata)
+
+    def load_url(
+        self, url: str, format: str, options: Optional[dict] = None, pg_node_id: Optional[str] = None
+    ) -> "DryRunVectorCube":
+        """Create a (lazy) DryRunVectorCube from a `load_url` process (vector formats)."""
+        options = options or {}
+        trace = DataSource.load_url(url=url, format=format, options=options, pg_node_id=pg_node_id)
+        self.add_trace(trace)
+        return DryRunVectorCube(
+            source=LazyVectorSource(url=url, format=format, options=options), traces=[trace], data_tracer=self
+        )
 
     def load_result(self, job_id: str, arguments: dict) -> "DryRunDataCube":
         trace = DataSource.load_result(job_id=job_id)
@@ -720,7 +743,7 @@ class DryRunDataCube(DriverDataCube):
                 f"Argument `target_dimension` with value {target_dimension} not supported in `aggregate_spatial`"
             )
         # TODO #71 #114 EP-3981 normalize to vector cube instead of GeometryCollection
-        geoms_is_empty = isinstance(geometries, DriverVectorCube) and len(geometries.get_geometries()) == 0
+        geoms_is_empty = isinstance(geometries, DriverVectorCube) and geometries.geometry_count() == 0
         cube = self
         if not geoms_is_empty:
             crs = None
@@ -748,10 +771,23 @@ class DryRunDataCube(DriverDataCube):
         # TODO #71 #114 EP-3981 normalize to vector cube instead of GeometryCollection
         crs = "EPSG:4326"
         if isinstance(geometries, DriverVectorCube):
+            # Lazy vector cube (dry run): use bounding box from file metadata (if available), to avoid loading the data
+            dry_run_bbox = None
+            if isinstance(geometries, DryRunVectorCube):
+                metadata = geometries._usable_metadata()
+                if metadata and metadata["bounds"] is not None and metadata["count"] != 0:
+                    dry_run_bbox = metadata["bounds"]
+            if dry_run_bbox is not None:
+                bbox, crs = self._buffered_dry_run_bbox(
+                    bbox=dry_run_bbox,
+                    bbox_crs=geometries.get_crs(),
+                    target_crs=target_crs,
+                    target_resolution=target_resolution,
+                )
             # TODO: buffer distance of 10m assumes certain resolution (e.g. sentinel2 pixels)
             # TODO: use proper distance for collection resolution instead of using a default distance?
             # TODO: or eliminate need for buffering in the first place? https://github.com/Open-EO/openeo-python-driver/issues/148
-            if target_crs is not None:
+            elif target_crs is not None:
                 is_utm = target_crs == "AUTO:42001" or "Auto42001" in str(target_crs)
                 if is_utm:
                     target_crs = f"EPSG:{BoundingBox.from_wsen_tuple(geometries.get_bounding_box(),crs=geometries.get_crs()).best_utm()}"
@@ -804,6 +840,48 @@ class DryRunDataCube(DriverDataCube):
             raise ValueError(geometries)
         bbox = dict(west=bbox[0], south=bbox[1], east=bbox[2], north=bbox[3], crs=crs)
         return geometries, bbox
+
+    @staticmethod
+    def _buffered_dry_run_bbox(
+        bbox: Tuple[float, float, float, float],
+        bbox_crs: CRS,
+        target_crs=None,
+        target_resolution=None,
+    ) -> Tuple[Tuple[float, float, float, float], str]:
+        """
+        Metadata-based variant of the `DriverVectorCube` handling in `_normalize_geometry`:
+        reproject the bounding box to the target CRS (if any) and buffer it.
+        The result is a bit larger than the result based on the actual geometries
+
+        :return: tuple of (west, south, east, north) and CRS string
+        """
+        polygon = shapely.geometry.box(*bbox)
+        if target_crs is not None:
+            if target_crs == "AUTO:42001" or "Auto42001" in str(target_crs):
+                target_crs = f"EPSG:{BoundingBox.from_wsen_tuple(bbox, crs=bbox_crs).best_utm()}"
+            else:
+                target_crs = BoundingBox.normalize_crs(target_crs)
+            size = max(bbox[2] - bbox[0], bbox[3] - bbox[1])
+            if size > 0:
+                # Densify, so that the bbox edges stay accurate after reprojection
+                polygon = polygon.segmentize(max_segment_length=size / 64)
+            polygon = reproject_geometry(polygon, from_crs=bbox_crs, to_crs=CRS.from_user_input(target_crs))
+            if target_resolution is None:
+                loi = polygon.representative_point()
+                bufferer = GeometryBufferer.from_meter_for_crs(
+                    distance=10, crs=target_crs, loi=(loi.x, loi.y), loi_crs=target_crs
+                )
+                polygon = bufferer.buffer(polygon)
+            else:
+                polygon = polygon.buffer(distance=target_resolution)
+            return polygon.bounds, target_crs
+        else:
+            loi = polygon.representative_point()
+            bufferer = GeometryBufferer.from_meter_for_crs(
+                distance=10, crs=bbox_crs, loi=(loi.x, loi.y), loi_crs=bbox_crs
+            )
+            crs_epsg = bbox_crs.to_epsg()
+            return bufferer.buffer(polygon).bounds, (f"EPSG:{crs_epsg}" if crs_epsg else bbox_crs.to_proj4())
 
     def raster_to_vector(self):
         dimensions = [GeometryDimension(name=DriverVectorCube.DIM_GEOMETRY)]
@@ -1057,6 +1135,194 @@ class DryRunDataCube(DriverDataCube):
     water_vapor = _nop
     linear_scale_range = _nop
     dimension_labels = _nop
+
+
+class LazyVectorSource:
+    """
+    Lazy handle on a vector file (e.g. from `load_url`):
+    cheap metadata (CRS, bounds, feature count) is read from the file header/footer where possible,
+    and the full data is only loaded (and cached) when really necessary.
+    """
+
+    def __init__(self, url: str, format: str, options: Optional[dict] = None):
+        self.url = url
+        self.format = format
+        self.options = options or {}
+        self._metadata: Optional[dict] = None
+        self._metadata_read = False
+        self._loaded: Optional[DriverVectorCube] = None
+
+    @property
+    def is_loaded(self) -> bool:
+        return self._loaded is not None
+
+    def check_readable(self):
+        """
+        Validate the options and check that the data can be read:
+        based on the metadata if possible, otherwise by loading the data.
+        """
+        try:
+            DriverVectorCube._bbox_filter_from_options(self.options)
+        except ValueError as e:
+            raise OpenEOApiException(
+                code="load_url_reading_error",
+                status_code=400,
+                message=f"load_url failed for {[self.url]} with format {self.format}: {e}",
+            )
+        if self.get_metadata() is None:
+            self.load()
+
+    def load(self) -> DriverVectorCube:
+        if self._loaded is None:
+            bbox = self.options.get("bbox")
+            _log.info(
+                f"LazyVectorSource: loading vector data from {self.url!r} ({self.format!r})"
+                + (f" filtered on bbox {bbox!r} ({self.options.get('bbox_crs', 'EPSG:4326')})" if bbox else "")
+            )
+            self._loaded = DriverVectorCube.from_fiona([self.url], driver=self.format, options=self.options)
+        return self._loaded
+
+    def get_metadata(self) -> Optional[dict]:
+        """
+        Get (cached) metadata without loading the data:
+        dict with "crs" (pyproj CRS), "bounds" (tuple or None) and "count" (int or None),
+        or None if not available.
+        """
+        if not self._metadata_read:
+            self._metadata_read = True
+            try:
+                self._metadata = self._read_metadata()
+            except Exception as e:
+                _log.warning(f"LazyVectorSource: failed to read metadata from {self.url!r}: {e!r}")
+                self._metadata = None
+        return self._metadata
+
+    def _read_metadata(self) -> Optional[dict]:
+        if self.format and self.format.lower() == "parquet":
+            info = read_geoparquet_info(self.url)
+            if not info:
+                return None
+            crs = info["crs"]
+            bounds = info["bbox"]
+            if bounds and len(bounds) == 6:
+                # 3D bbox: [xmin, ymin, zmin, xmax, ymax, zmax]
+                bounds = [bounds[0], bounds[1], bounds[3], bounds[4]]
+            count = info["num_rows"]
+        else:
+            import pyogrio
+
+            info = pyogrio.read_info(
+                DriverVectorCube._resolve_s3_path(self.url), force_total_bounds=True, force_feature_count=True
+            )
+            crs = CRS.from_user_input(info["crs"]) if info.get("crs") else None
+            bounds = info.get("total_bounds")
+            count = info.get("features")
+        if crs is None or crs.to_epsg() is None:
+            # Mimic `DriverVectorCube._convert_crs84`
+            crs = DriverVectorCube.CRS_LAT_LNG
+        if bounds is not None and not all(numpy.isfinite(b) for b in bounds):
+            bounds = None
+        if count is not None and count < 0:
+            count = None
+        return {
+            "crs": crs,
+            "bounds": tuple(float(b) for b in bounds) if bounds is not None else None,
+            "count": count,
+        }
+
+
+class DryRunVectorCube(DriverVectorCube):
+    """
+    Lazy vector cube for dry-run evaluation (e.g. from `load_url`):
+    - keeps track of the operations (traces) applied to it (like `DryRunDataCube`)
+    - answers simple metadata queries (CRS, bounding box, geometry count) without loading the data
+    - falls back to loading the full data (once) for everything else.
+    """
+
+    def __init__(self, source: LazyVectorSource, traces: List[DataTraceBase], data_tracer: DryRunDataTracer):
+        # Note: intentionally not calling `super().__init__`, which requires the actual geometries.
+        self._source = source
+        self._traces = traces or []
+        self._data_tracer = data_tracer
+
+    @property
+    def is_loaded(self) -> bool:
+        return self._source.is_loaded
+
+    def check_readable(self):
+        self._source.check_readable()
+
+    @property
+    def _geometries(self) -> GeoDataFrame:
+        return self._source.load()._geometries
+
+    @property
+    def _cube(self) -> Optional[xarray.DataArray]:
+        return self._source.load()._cube
+
+    def _usable_metadata(self) -> Optional[dict]:
+        if "bbox" in self._source.options:
+            # Metadata describes the whole file, not the bbox-filtered subset: load the (filtered) data instead.
+            return None
+        return self._source.get_metadata()
+
+    def _process(self, operation: str, arguments: Union[dict, tuple]) -> "DryRunVectorCube":
+        traces = self._data_tracer.process_traces(traces=self._traces, operation=operation, arguments=arguments)
+        return DryRunVectorCube(source=self._source, traces=traces, data_tracer=self._data_tracer)
+
+    def filter_bbox(self, west, south, east, north, crs=None, **kwargs) -> "DryRunVectorCube":
+        return self._process(
+            "spatial_extent", {"west": west, "south": south, "east": east, "north": north, "crs": (crs or "EPSG:4326")}
+        )
+
+    def get_crs(self) -> CRS:
+        metadata = self._source.get_metadata()
+        return metadata["crs"] if metadata else super().get_crs()
+
+    def get_bounding_box(self) -> Tuple[float, float, float, float]:
+        """Bounding box (based on file metadata if possible: might be slightly larger than the actual bounds)."""
+        metadata = self._usable_metadata()
+        if metadata and metadata["bounds"] is not None:
+            if metadata["count"] == 0:
+                raise ValueError("DriverVectorCube has no geometries")
+            return metadata["bounds"]
+        return super().get_bounding_box()
+
+    def geometry_count(self) -> int:
+        metadata = self._usable_metadata()
+        if metadata and metadata["count"] is not None:
+            return metadata["count"]
+        return super().geometry_count()
+
+    def with_cube(self, cube: xarray.DataArray) -> DriverVectorCube:
+        return DriverVectorCube(geometries=self._geometries, cube=cube)
+
+    def __repr__(self):
+        return (
+            f"{self.__class__.__name__}(url={self._source.url!r}, format={self._source.format!r},"
+            f" loaded={self.is_loaded})"
+        )
+
+    __str__ = __repr__
+
+
+def restrict_vector_extent_to_raster(cube: DriverDataCube, geometries) -> None:
+    """
+    Dry run: record that, from the given lazy vector cube, only the features within the explicit spatial extent
+    of the given raster data cube are needed.
+
+    No-op if the geometries are not a lazy vector cube or the raster data cube has no explicit spatial extent.
+    """
+    if isinstance(cube, DryRunDataCube) and isinstance(geometries, DryRunVectorCube):
+        extents = []
+        for trace in cube._traces:
+            trace_extents = trace.get_arguments_by_operation("spatial_extent")
+            if not trace_extents:
+                return
+            # Each extent covers the (intersected) area of the trace: take the most recent one.
+            extents.append(trace_extents[-1])
+        if extents:
+            geometries.filter_bbox(**spatial_extent_union(*extents))
 
 
 def deduplicate_source_constraints(source_constraints: List[SourceConstraint]) -> List[SourceConstraint]:

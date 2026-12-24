@@ -1,5 +1,7 @@
 import logging
 import json
+from typing import Optional
+
 import pystac
 from contextlib import nullcontext
 from pathlib import Path
@@ -9,6 +11,8 @@ import openeo.processes
 import pytest
 import shapely.geometry
 import dirty_equals
+import geopandas as gpd
+from pyproj import CRS
 from openeo.internal.graph_building import PGNode
 from openeo.metadata import SpatialDimension, SpatialDimensionsXY
 from openeo.rest.datacube import DataCube
@@ -22,6 +26,8 @@ from openeo_driver.dry_run import (
     DataTrace,
     DryRunDataCube,
     DryRunDataTracer,
+    DryRunVectorCube,
+    LazyVectorSource,
     ProcessType,
     deduplicate_source_constraints,
     SourceId,
@@ -38,6 +44,7 @@ from openeo_driver.ProcessGraphDeserializer import (
     evaluate,
     process_registry_100,
 )
+from openeo_driver.processgraph.registry import ENV_AGGREGATE_SPATIAL_FILTER_BBOX
 from openeo_driver.save_result import SaveResult
 from openeo_driver.testing import DictSubSet, approxify, ephemeral_fileserver
 from openeo_driver.util.geometry import as_geojson_feature_collection
@@ -1088,7 +1095,8 @@ def test_filter_spatial_crs_handling(dry_run_env, dry_run_tracer, url_path, expe
         res = evaluate(pg, env=dry_run_env)
 
     source_constraints = dry_run_tracer.get_source_constraints(merge=True)
-    assert len(source_constraints) == 1
+    assert len(source_constraints) == 2
+    assert source_constraints[1] == (("load_url", (url, "Parquet", ()), "loadurl1"), {})
 
     src, constraints = source_constraints[0]
     assert src == ("load_collection", ("S2_FOOBAR", ()), "loadcollection1")
@@ -3143,3 +3151,346 @@ def test_evaluate_favors_sync_dry_run_tracer(dry_run_env):
 
     # evaluate mutates the DryRunDataTracer in the EvalEnv
     assert dry_run_tracer.get_source_constraints()
+
+
+class TestDryRunVectorCube:
+    @pytest.fixture
+    def vector_file(self, tmp_path) -> Path:
+        path = tmp_path / "data.geojson"
+        gpd.GeoDataFrame(
+            {"id": ["a", "b", "c"], "value": [1, 2, 3]},
+            geometry=[shapely.geometry.Point(0, 0), shapely.geometry.Point(1, 1), shapely.geometry.Point(10, 20)],
+            crs="EPSG:4326",
+        ).to_file(path, driver="GeoJSON")
+        return path
+
+    def test_load_url_source_id(self, dry_run_tracer, vector_file):
+        cube = dry_run_tracer.load_url(url=str(vector_file), format="GeoJSON", options={}, pg_node_id="loadurl1")
+        assert isinstance(cube, DryRunVectorCube)
+        assert isinstance(cube, DriverVectorCube)
+        assert [t.get_source().get_source_id() for t in dry_run_tracer.get_trace_leaves()] == [
+            SourceId(process_id="load_url", arguments=(str(vector_file), "GeoJSON", ()), pg_node_id="loadurl1")
+        ]
+
+    @pytest.mark.parametrize(
+        ["format", "filename", "write"],
+        [
+            ("GeoJSON", "data.geojson", lambda gdf, p: gdf.to_file(p, driver="GeoJSON")),
+            ("GPKG", "data.gpkg", lambda gdf, p: gdf.to_file(p, driver="GPKG")),
+            ("FlatGeobuf", "data.fgb", lambda gdf, p: gdf.to_file(p, driver="FlatGeobuf")),
+            ("parquet", "data.parquet", lambda gdf, p: gdf.to_parquet(p)),
+        ],
+    )
+    def test_metadata_without_loading(self, dry_run_tracer, tmp_path, format, filename, write):
+        path = tmp_path / filename
+        gdf = gpd.GeoDataFrame(
+            {"value": [1, 2, 3]},
+            geometry=[shapely.geometry.Point(0, 0), shapely.geometry.Point(1, 1), shapely.geometry.Point(10, 20)],
+            crs="EPSG:4326",
+        )
+        write(gdf, path)
+        cube = dry_run_tracer.load_url(url=str(path), format=format, options={})
+
+        assert cube.get_crs().to_epsg() == 4326
+        assert cube.get_bounding_box() == (0, 0, 10, 20)
+        assert cube.geometry_count() == 3
+        assert cube.get_bounding_box_geojson()["type"] == "Polygon"
+        assert repr(cube) == f"DryRunVectorCube(url={str(path)!r}, format={format!r}, loaded=False)"
+        assert not cube.is_loaded
+
+    def test_metadata_projected_crs(self, dry_run_tracer, tmp_path):
+        path = tmp_path / "data.gpkg"
+        gpd.GeoDataFrame(geometry=[shapely.geometry.Point(645000, 5672000)], crs="EPSG:32631").to_file(path)
+        cube = dry_run_tracer.load_url(url=str(path), format="GPKG", options={})
+        assert cube.get_crs().to_epsg() == 32631
+        assert cube.get_bounding_box() == (645000, 5672000, 645000, 5672000)
+        assert not cube.is_loaded
+
+    def test_fallback_to_load(self, dry_run_tracer, vector_file):
+        cube = dry_run_tracer.load_url(url=str(vector_file), format="GeoJSON", options={})
+        assert not cube.is_loaded
+        assert list(cube.get_geometries()) == [
+            shapely.geometry.Point(0, 0),
+            shapely.geometry.Point(1, 1),
+            shapely.geometry.Point(10, 20),
+        ]
+        assert cube.is_loaded
+        assert cube.get_cube().to_dict()["data"] == [[1], [2], [3]]
+
+    def test_metadata_unavailable_falls_back_to_load(self, dry_run_tracer, vector_file):
+        cube = dry_run_tracer.load_url(url=str(vector_file), format="GeoJSON", options={})
+        with mock.patch("pyogrio.read_info", side_effect=RuntimeError("nope")):
+            assert cube.get_bounding_box() == (0, 0, 10, 20)
+        assert cube.is_loaded
+
+    def test_bbox_option_uses_filtered_data(self, dry_run_tracer, vector_file):
+        cube = dry_run_tracer.load_url(url=str(vector_file), format="GeoJSON", options={"bbox": [0.5, 0.5, 2, 2]})
+        assert cube.geometry_count() == 1
+        assert cube.get_bounding_box() == (1, 1, 1, 1)
+        assert cube.is_loaded
+
+    def test_filter_bbox_trace(self, dry_run_tracer, vector_file):
+        cube = dry_run_tracer.load_url(url=str(vector_file), format="GeoJSON", options={}, pg_node_id="loadurl1")
+        filtered = cube.filter_bbox(west=0, south=0, east=2, north=2, crs="EPSG:4326")
+        assert isinstance(filtered, DryRunVectorCube)
+        assert not filtered.is_loaded
+        assert dry_run_tracer.get_source_constraints() == [
+            (
+                SourceId(process_id="load_url", arguments=(str(vector_file), "GeoJSON", ()), pg_node_id="loadurl1"),
+                {"spatial_extent": {"west": 0, "south": 0, "east": 2, "north": 2, "crs": "EPSG:4326"}},
+            )
+        ]
+
+    def test_with_cube(self, dry_run_tracer, vector_file):
+        cube = dry_run_tracer.load_url(url=str(vector_file), format="GeoJSON", options={})
+        new = cube.with_cube(cube.get_cube() * 2)
+        assert type(new) is DriverVectorCube
+        assert new.get_cube().to_dict()["data"] == [[2], [4], [6]]
+
+    def test_load_url_with_fileserver(self, dry_run_tracer):
+        with ephemeral_fileserver(TEST_DATA_ROOT) as fileserver_root:
+            cube = dry_run_tracer.load_url(url=f"{fileserver_root}/geojson/mol.json", format="GeoJSON", options={})
+            bbox = cube.get_bounding_box()
+            assert not cube.is_loaded
+            reference = DriverVectorCube.from_fiona([str(get_path("geojson/mol.json"))], driver="GeoJSON")
+            assert bbox == pytest.approx(reference.get_bounding_box())
+            assert cube.geometry_count() == reference.geometry_count()
+
+    def test_get_crs_with_bbox_option_does_not_load(self, dry_run_tracer, vector_file):
+        cube = dry_run_tracer.load_url(url=str(vector_file), format="GeoJSON", options={"bbox": [0.5, 0.5, 2, 2]})
+        assert cube.get_crs().to_epsg() == 4326
+        assert not cube.is_loaded
+
+    def _evaluate_load_url(self, dry_run_env, process: str, url: str, format: str = "GPKG") -> dict:
+        pg = {
+            "lc": {"process_id": "load_collection", "arguments": {"id": "S2_FOOBAR"}},
+            "lu": {"process_id": "load_url", "arguments": {"url": url, "format": format}},
+            "sp": {
+                "process_id": process,
+                "arguments": {"data": {"from_node": "lc"}, "geometries": {"from_node": "lu"}},
+                "result": True,
+            },
+        }
+        if process == "aggregate_spatial":
+            pg["sp"]["arguments"]["reducer"] = {
+                "process_graph": {
+                    "mean": {"process_id": "mean", "arguments": {"data": {"from_parameter": "data"}}, "result": True}
+                }
+            }
+        evaluate(pg, env=dry_run_env)
+        source_constraints = dry_run_env[ENV_DRY_RUN_TRACER].get_source_constraints(merge=True)
+        [(_, constraints)] = [(s, c) for s, c in source_constraints if s.process_id == "load_collection"]
+        return constraints
+
+    @pytest.mark.parametrize("process", ["aggregate_spatial", "filter_spatial"])
+    @pytest.mark.parametrize(["url_path", "format"], [("gpkg/mol.gpkg", "GPKG"), ("geojson/mol.json", "GeoJSON")])
+    def test_evaluate_does_not_load(self, dry_run_env, process, url_path, format):
+        with ephemeral_fileserver(TEST_DATA_ROOT) as fileserver_root:
+            url = f"{fileserver_root}/{url_path}"
+            with mock.patch.object(LazyVectorSource, "load", side_effect=AssertionError("should not load")):
+                lazy_constraints = self._evaluate_load_url(dry_run_env, process=process, url=url, format=format)
+
+            # Reference: same graph, but with metadata unavailable, so that the data is loaded
+            dry_run_env = dry_run_env.push({ENV_DRY_RUN_TRACER: DryRunDataTracer()})
+            with mock.patch.object(DryRunVectorCube, "_usable_metadata", return_value=None):
+                loaded_constraints = self._evaluate_load_url(dry_run_env, process=process, url=url, format=format)
+
+        extent_key = "weak_spatial_extent" if process == "filter_spatial" else "spatial_extent"
+        lazy_extent = lazy_constraints[extent_key]
+        loaded_extent = loaded_constraints[extent_key]
+        assert lazy_extent["crs"] == loaded_extent["crs"]
+        # Metadata based extent is a bit larger (e.g. extra buffer, rotation when reprojecting the bbox), but not much
+        assert lazy_extent["west"] <= loaded_extent["west"]
+        assert lazy_extent["south"] <= loaded_extent["south"]
+        assert lazy_extent["east"] >= loaded_extent["east"]
+        assert lazy_extent["north"] >= loaded_extent["north"]
+        size = max(loaded_extent["east"] - loaded_extent["west"], loaded_extent["north"] - loaded_extent["south"])
+        for k in ["west", "south", "east", "north"]:
+            assert lazy_extent[k] == pytest.approx(loaded_extent[k], abs=0.05 * size)
+
+    def test_buffered_dry_run_bbox_without_target_crs(self):
+        bbox, crs = DryRunDataCube._buffered_dry_run_bbox(bbox=(5.0, 51.0, 5.1, 51.1), bbox_crs=CRS.from_epsg(4326))
+        assert crs == "EPSG:4326"
+        assert bbox == pytest.approx((5.0, 51.0, 5.1, 51.1), abs=0.0005)
+        assert bbox[0] < 5.0 and bbox[1] < 51.0 and bbox[2] > 5.1 and bbox[3] > 51.1
+
+    def test_evaluate_bad_url(self, dry_run_env):
+        with ephemeral_fileserver(TEST_DATA_ROOT) as fileserver_root:
+            with pytest.raises(OpenEOApiException) as exc_info:
+                self._evaluate_load_url(dry_run_env, process="filter_spatial", url=f"{fileserver_root}/nope.gpkg")
+        assert exc_info.value.code == "load_url_reading_error"
+
+    def test_evaluate_invalid_bbox_option(self, dry_run_env):
+        pg = {
+            "lu": {
+                "process_id": "load_url",
+                "arguments": {
+                    "url": "https://example.test/data.geojson",
+                    "format": "GeoJSON",
+                    "options": {"bbox": [1, 2, 3]},
+                },
+                "result": True,
+            },
+        }
+        with pytest.raises(OpenEOApiException) as exc_info:
+            evaluate(pg, env=dry_run_env)
+        assert exc_info.value.code == "load_url_reading_error"
+
+    @pytest.fixture
+    def polygons_fileserver(self, tmp_path) -> str:
+        gpd.GeoDataFrame(
+            {"value": [1, 2, 3]},
+            geometry=[
+                shapely.geometry.box(0, 0, 0.5, 0.5),
+                shapely.geometry.box(1, 1, 1.5, 1.5),
+                shapely.geometry.box(10, 20, 10.5, 20.5),
+            ],
+            crs="EPSG:4326",
+        ).to_file(tmp_path / "polygons.geojson", driver="GeoJSON")
+        with ephemeral_fileserver(tmp_path) as fileserver_root:
+            yield f"{fileserver_root}/polygons.geojson"
+
+    @staticmethod
+    def _consumer_node(process: str, data_node: str, geometries_node: str = "lu") -> dict:
+        geometries_arg = "mask" if process == "mask_polygon" else "geometries"
+        node = {
+            "process_id": process,
+            "arguments": {"data": {"from_node": data_node}, geometries_arg: {"from_node": geometries_node}},
+        }
+        if process == "aggregate_spatial":
+            node["arguments"]["reducer"] = {
+                "process_graph": {
+                    "mean": {"process_id": "mean", "arguments": {"data": {"from_parameter": "data"}}, "result": True}
+                }
+            }
+        elif process == "apply_polygon":
+            node["arguments"]["process"] = {
+                "process_graph": {
+                    "abs": {"process_id": "absolute", "arguments": {"x": {"from_parameter": "x"}}, "result": True}
+                }
+            }
+        return node
+
+    def _load_url_consumer_pg(self, url: str, process: str, spatial_extent: Optional[dict] = None) -> dict:
+        lc_args = {"id": "S2_FOOBAR"}
+        if spatial_extent:
+            lc_args["spatial_extent"] = spatial_extent
+        return {
+            "lc": {"process_id": "load_collection", "arguments": lc_args},
+            "lu": {"process_id": "load_url", "arguments": {"url": url, "format": "GeoJSON"}},
+            "sp": {**self._consumer_node(process, data_node="lc"), "result": True},
+        }
+
+    @pytest.mark.parametrize(
+        ["process", "aggregate_spatial_filter_bbox", "expect_pushdown"],
+        [
+            ("filter_spatial", False, True),
+            ("mask_polygon", False, True),
+            ("apply_polygon", False, True),
+            ("aggregate_spatial", False, False),
+            ("aggregate_spatial", True, True),
+        ],
+    )
+    def test_pushdown_dry_run(
+        self, dry_run_env, polygons_fileserver, process, aggregate_spatial_filter_bbox, expect_pushdown
+    ):
+        extent = {"west": 0, "south": 0, "east": 2, "north": 2}
+        pg = self._load_url_consumer_pg(polygons_fileserver, process=process, spatial_extent=extent)
+        env = dry_run_env.push({ENV_AGGREGATE_SPATIAL_FILTER_BBOX: aggregate_spatial_filter_bbox})
+        evaluate(pg, env=env)
+        expected = [{"spatial_extent": {**extent, "crs": "EPSG:4326"}}] if expect_pushdown else [{}]
+        source_constraints = env[ENV_DRY_RUN_TRACER].get_source_constraints(merge=True)
+        assert [c for s, c in source_constraints if s.process_id == "load_url"] == expected
+
+    def test_pushdown_dry_run_without_explicit_extent(self, dry_run_env, polygons_fileserver):
+        evaluate(self._load_url_consumer_pg(polygons_fileserver, process="filter_spatial"), env=dry_run_env)
+        source_constraints = dry_run_env[ENV_DRY_RUN_TRACER].get_source_constraints(merge=True)
+        assert [c for s, c in source_constraints if s.process_id == "load_url"] == [{}]
+
+    def _evaluate_real_run(self, pg: dict, backend_implementation, env_extra: Optional[dict] = None):
+        env = EvalEnv(
+            {
+                "backend_implementation": backend_implementation,
+                "version": OPENEO_API_VERSION_DEFAULT,
+                **(env_extra or {}),
+            }
+        )
+        with mock.patch.object(DriverVectorCube, "from_fiona", wraps=DriverVectorCube.from_fiona) as from_fiona:
+            evaluate(pg, env=env, do_dry_run=True)
+        # Last call is the real run load
+        _, kwargs = from_fiona.call_args
+        return kwargs["options"]
+
+    @pytest.mark.parametrize(
+        ["process", "env_extra", "expected_bbox"],
+        [
+            ("filter_spatial", {}, [0, 0, 2, 2]),
+            ("mask_polygon", {}, [0, 0, 2, 2]),
+            ("aggregate_spatial", {}, None),
+            ("aggregate_spatial", {ENV_AGGREGATE_SPATIAL_FILTER_BBOX: True}, [0, 0, 2, 2]),
+        ],
+    )
+    def test_pushdown_real_run(self, backend_implementation, polygons_fileserver, process, env_extra, expected_bbox):
+        pg = self._load_url_consumer_pg(
+            polygons_fileserver, process=process, spatial_extent={"west": 0, "south": 0, "east": 2, "north": 2}
+        )
+        options = self._evaluate_real_run(pg, backend_implementation, env_extra=env_extra)
+        assert options.get("bbox") == expected_bbox
+        if expected_bbox:
+            assert options["bbox_crs"] == "EPSG:4326"
+
+    def test_pushdown_real_run_union_of_consumers(self, backend_implementation, polygons_fileserver):
+        pg = {
+            "lc1": {
+                "process_id": "load_collection",
+                "arguments": {"id": "S2_FOOBAR", "spatial_extent": {"west": 0, "south": 0, "east": 2, "north": 2}},
+            },
+            "lc2": {
+                "process_id": "load_collection",
+                "arguments": {"id": "S2_FOOBAR", "spatial_extent": {"west": 5, "south": 6, "east": 7, "north": 8}},
+            },
+            "lu": {"process_id": "load_url", "arguments": {"url": polygons_fileserver, "format": "GeoJSON"}},
+            "fs1": self._consumer_node("filter_spatial", data_node="lc1"),
+            "fs2": self._consumer_node("filter_spatial", data_node="lc2"),
+            "merge": {
+                "process_id": "merge_cubes",
+                "arguments": {"cube1": {"from_node": "fs1"}, "cube2": {"from_node": "fs2"}},
+                "result": True,
+            },
+        }
+        options = self._evaluate_real_run(pg, backend_implementation)
+        assert options["bbox"] == [0, 0, 7, 8]
+
+    def test_pushdown_real_run_unrestricted_consumer(self, backend_implementation, polygons_fileserver):
+        pg = self._load_url_consumer_pg(
+            polygons_fileserver,
+            process="filter_spatial",
+            spatial_extent={"west": 0, "south": 0, "east": 2, "north": 2},
+        )
+        del pg["sp"]["result"]
+        # aggregate_spatial (without job option) needs all features
+        pg["agg"] = {**self._consumer_node("aggregate_spatial", data_node="sp"), "result": True}
+        options = self._evaluate_real_run(pg, backend_implementation)
+        assert "bbox" not in options
+
+    def test_pushdown_real_run_no_features(self, backend_implementation, polygons_fileserver):
+        pg = self._load_url_consumer_pg(
+            polygons_fileserver,
+            process="filter_spatial",
+            spatial_extent={"west": 50, "south": 50, "east": 51, "north": 51},
+        )
+        with pytest.raises(OpenEOApiException) as exc_info:
+            self._evaluate_real_run(pg, backend_implementation)
+        assert exc_info.value.code == "NoDataAvailable"
+
+    def test_load_url_without_dry_run_loads_everything(self, backend_implementation, polygons_fileserver):
+        pg = {
+            "lu": {
+                "process_id": "load_url",
+                "arguments": {"url": polygons_fileserver, "format": "GeoJSON"},
+                "result": True,
+            }
+        }
+        env = EvalEnv({"backend_implementation": backend_implementation, "version": OPENEO_API_VERSION_DEFAULT})
+        cube = evaluate(pg, env=env, do_dry_run=False)
+        assert cube.geometry_count() == 3

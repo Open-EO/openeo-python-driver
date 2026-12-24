@@ -12,7 +12,7 @@ from pyproj import CRS
 from pyproj.exceptions import CRSError
 
 from openeo_driver.backend import LoadParameters
-from openeo_driver.dry_run import SourceId
+from openeo_driver.dry_run import VECTOR_SOURCE_PROCESSES, SourceId
 from openeo_driver.errors import CollectionNotFoundException
 from openeo_driver.processgraph.registry import ENV_MAX_BUFFER, ENV_SOURCE_CONSTRAINTS
 from openeo_driver.util.geometry import BoundingBox, spatial_extent_union
@@ -114,6 +114,25 @@ def _align_extent(extent: dict, collection_id: str, env: EvalEnv, target_resolut
         return extent
 
 
+def _extract_vector_spatial_extent(env: EvalEnv, source_id: SourceId) -> Optional[BoundingBox]:
+    """
+    Determine the spatial extent of the vector data (e.g. from `load_url`) that is actually needed,
+    based on the dry run source constraints: union of the spatial extents of all usages of the given source.
+    Returns None if all features should be loaded (no dry run, or a usage that needs all features).
+
+    Note: unlike `_extract_load_parameters`, this does not consume (remove) the source constraints.
+    """
+    source_constraints = env.get(ENV_SOURCE_CONSTRAINTS)
+    if not source_constraints:
+        return None
+    constraints = [c for sid, c in source_constraints if sid == source_id]
+    if not constraints or any("spatial_extent" not in c for c in constraints):
+        return None
+    return BoundingBox.from_dict(
+        spatial_extent_union(*(c["spatial_extent"] for c in constraints)), default_crs="EPSG:4326"
+    )
+
+
 def _extract_load_parameters(env: EvalEnv, source_id: SourceId) -> LoadParameters:
     """
     This is a side effect method that also removes source constraints from the list,
@@ -134,6 +153,8 @@ def _extract_load_parameters(env: EvalEnv, source_id: SourceId) -> LoadParameter
         global_extent = None
 
         for sid, constraint in source_constraints:
+            if sid[0] in VECTOR_SOURCE_PROCESSES:
+                continue
             if sid[0] == "load_collection":
                 collection_id = sid[1][0]
             elif sid[0] == "load_stac":
