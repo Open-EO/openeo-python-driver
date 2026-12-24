@@ -12,7 +12,7 @@ from pyproj import CRS
 from pyproj.exceptions import CRSError
 
 from openeo_driver.backend import LoadParameters
-from openeo_driver.dry_run import SourceId
+from openeo_driver.dry_run import VECTOR_SOURCE_PROCESSES, SourceId
 from openeo_driver.errors import CollectionNotFoundException
 from openeo_driver.processgraph.registry import ENV_MAX_BUFFER, ENV_SOURCE_CONSTRAINTS
 from openeo_driver.util.geometry import BoundingBox, spatial_extent_union
@@ -153,7 +153,7 @@ def _extract_load_parameters(env: EvalEnv, source_id: SourceId) -> LoadParameter
         global_extent = None
 
         for sid, constraint in source_constraints:
-            if sid[0] == "load_url":
+            if sid[0] in VECTOR_SOURCE_PROCESSES:
                 continue
             if sid[0] == "load_collection":
                 collection_id = sid[1][0]

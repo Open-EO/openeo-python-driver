@@ -194,6 +194,8 @@ class SourceId(typing.NamedTuple):
 # TODO encapsulate in real classes?
 SourceConstraint = Tuple[SourceId, dict]
 
+VECTOR_SOURCE_PROCESSES = frozenset({"load_url"})
+
 
 class DataTraceBase:
     """Base class for data traces."""
