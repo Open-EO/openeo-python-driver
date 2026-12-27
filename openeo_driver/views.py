@@ -269,10 +269,9 @@ def build_app(
             blueprint=bp, backend_implementation=backend_implementation, api_endpoint=api_reg, auth_handler=auth
         )
 
-    if backend_implementation.user_files:
-        register_views_user_files(
-            blueprint=bp, backend_implementation=backend_implementation, api_endpoint=api_reg, auth_handler=auth
-        )
+    register_views_user_files(
+        blueprint=bp, backend_implementation=backend_implementation, api_endpoint=api_reg, auth_handler=auth
+    )
 
     app.register_blueprint(bp, url_prefix='/openeo', name="openeo_old")  # TODO: do we still need this?
     app.register_blueprint(bp, url_prefix='/openeo/<version>')
@@ -1688,6 +1687,17 @@ def register_views_user_files(
         blueprint: Blueprint, backend_implementation: OpenEoBackendImplementation, api_endpoint: EndpointRegistry,
         auth_handler: HttpAuthHandler
 ):
+    if not backend_implementation.user_files:
+        # Give direct callers a specific error without advertising file storage in capabilities.
+        @api_endpoint(hidden=True)
+        @blueprint.route("/files", methods=["GET"])
+        @blueprint.route("/files/<path:path>", methods=["GET", "PUT", "DELETE"])
+        @auth_handler.requires_bearer_auth
+        def files_unsupported(user: User, path: Optional[str] = None):
+            raise FeatureUnsupportedException()
+
+        return
+
     @api_endpoint
     @blueprint.route('/files', methods=['GET'])
     @auth_handler.requires_bearer_auth
