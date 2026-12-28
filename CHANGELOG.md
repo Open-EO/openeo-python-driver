@@ -52,6 +52,7 @@ and start a new "In Progress" section above it.
 - Clarify the lack of any security when using basic auth (which is only intended for local development and unit test contexts). ([#186](https://github.com/Open-EO/openeo-python-driver/issues/186))
 - Breaking change: batch job result assets (as returned by `BatchJobs.get_result_metadata`/`get_result_assets`) must now specify their path relative to the job's results with a `file:local_path` property (`BatchJobs.ASSET_LOCAL_PATH`), unless they have a public href. This path (instead of the asset key) is now used for asset download URLs and is exposed on the assets of the batch job results. Asset keys are no longer assumed to be file names. ([Open-EO/openeo-geopyspark-driver#1528](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1528))
 - Breaking change: internal (non-standard) batch job result asset properties are now prefixed with an underscore and available as constants. ([Open-EO/openeo-geopyspark-driver#1888](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1888))
+- Return `501 FeatureUnsupported` for authenticated file requests when user storage is unavailable ([#263](https://github.com/Open-EO/openeo-python-driver/issues/263))
 
 
 ## 0.141.0

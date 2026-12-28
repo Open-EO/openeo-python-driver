@@ -288,6 +288,7 @@ class TestGeneral:
         assert endpoints["/credentials/oidc"] == ["GET"]
         assert endpoints["/me"] == ["GET"]
         assert endpoints["/validation"] == ["POST"]
+        assert not any(path == "/files" or path.startswith("/files/") for path in endpoints)
 
     def test_capabilities_caching(self, api):
         headers = api.get("/").assert_status_code(200).headers
@@ -4647,6 +4648,24 @@ class TestBatchJobs:
             assert (TEST_USER, "07024ee9-7847-4b8a-b260-6c879a2b3cdc") in dummy_backend.DummyBatchJobs._job_registry
             api.delete("/jobs/07024ee9-7847-4b8a-b260-6c879a2b3cdc", headers=self.AUTH_HEADER).assert_status_code(204)
             assert (TEST_USER, "07024ee9-7847-4b8a-b260-6c879a2b3cdc") not in dummy_backend.DummyBatchJobs._job_registry
+
+
+class TestUserFiles:
+    @pytest.mark.parametrize(
+        ["method", "path"],
+        [
+            ("get", "/files"),
+            ("put", "/files/example.csv"),
+            ("put", "/files/borders/europe.geojson"),
+            ("get", "/files/example.csv"),
+            ("delete", "/files/example.csv"),
+        ],
+    )
+    def test_unsupported(self, api, method, path):
+        getattr(api, method)(path, headers=TEST_USER_AUTH_HEADER).assert_error(501, "FeatureUnsupported")
+
+    def test_upload_requires_authentication(self, api):
+        api.put("/files/example.csv").assert_error(401, "AuthenticationRequired")
 
 
 class TestSecondaryServices:
