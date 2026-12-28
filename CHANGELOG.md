@@ -54,6 +54,8 @@ and start a new "In Progress" section above it.
 - Reuse coordinate transformers for repeated reprojections and defer loading the openEO client and pandas in logging-only processes.
 - Breaking change: internal (non-standard) batch job result asset properties are now prefixed with an underscore and available as constants. ([Open-EO/openeo-geopyspark-driver#1888](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1888))
 - Speed up API startup by reusing registered routes for endpoint metadata, reuse a single coordinate transformer per geometry, and defer source constraint formatting until it is logged.
+- Reduce peak driver memory when exporting large `aggregate_spatial` time series to GeoParquet.
+- Reuse coordinate transformers for UTM and area calculations and shorten test server shutdown times.
 
 
 ## 0.141.0

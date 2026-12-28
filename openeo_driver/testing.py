@@ -742,7 +742,8 @@ def ephemeral_flask_server(app: flask.Flask) -> typing.Iterator[str]:
             root_url = f"http://{self._server.server_address[0]}:{self._server.server_port}"
             self._root_url_queue.put(root_url)
             _log.debug(f"FlaskServerThread: start serving at {root_url=}")
-            self._server.serve_forever()
+            # Bound shutdown latency for short-lived test servers (default is 0.5 s).
+            self._server.serve_forever(poll_interval=0.01)
 
         def shutdown(self):
             self._ctx.pop()

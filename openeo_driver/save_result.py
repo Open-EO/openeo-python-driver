@@ -674,6 +674,15 @@ class AggregatePolygonResult(JSONResult):  # TODO: if it supports NetCDF and CSV
             "ranges": ranges
         }
 
+    def _parquet_band_names(self, count: Optional[int]) -> List[str]:
+        if (
+            self._metadata is not None
+            and self._metadata.has_band_dimension()
+            and (count is None or len(self._metadata.bands) == count)
+        ):
+            return self._metadata.band_names
+        return [f"band_{i}" for i in range(count or 0)]
+
     def to_geoparquet(self, destination: Optional[str] = None) -> str:
         filename = destination or get_temp_file(suffix=".parquet")
 
@@ -684,15 +693,7 @@ class AggregatePolygonResult(JSONResult):  # TODO: if it supports NetCDF and CSV
                 n_band_values = len(band_values)
                 flattened.append((timestamp, feature_index, *band_values))
 
-        if (
-            self._metadata is not None
-            and self._metadata.has_band_dimension()
-            and (n_band_values is None or n_band_values == len(self._metadata.bands))
-        ):
-            band_names = self._metadata.band_names
-        else:
-            band_names = [f"band_{i}" for i in range(n_band_values)]
-
+        band_names = self._parquet_band_names(n_band_values)
         stats = pd.DataFrame.from_records(flattened,
                                           columns=['date', 'feature_index'] + band_names)
 
@@ -802,24 +803,97 @@ class AggregatePolygonResultCSV(AggregatePolygonResult):
                 for date in df.date.unique()
             }
 
-            # Compute stats.
-            bands = df.columns[2:].values
-            def stats(band):
-                series = df[band]
-                stats = {}
-                stats["mean"] = series.mean()
-                stats["minimum"] = series.min()
-                stats["maximum"] = series.max()
-                stats["stddev"] = series.std()
-                stats["valid_percent"] = ((100.0 * len(series.dropna()) / len(series)) if len(series) else None)
-                return {"statistics": stats}
-
-            # TODO #298 `raster:bands>statistics` has moved to common STAC in raster extension 2.0.0
-            self.raster_bands = [stats(b) for b in bands]
+            self._set_raster_band_statistics(df)
 
         if self.is_format('covjson', 'coveragejson'):
             return self.to_covjson()
         return self.data
+
+    def _set_raster_band_statistics(self, df: pd.DataFrame) -> None:
+        def stats(series: pd.Series) -> dict:
+            return {
+                "statistics": {
+                    "mean": series.mean(),
+                    "minimum": series.min(),
+                    "maximum": series.max(),
+                    "stddev": series.std(),
+                    "valid_percent": 100.0 * series.count() / len(series) if len(series) else None,
+                }
+            }
+
+        self.raster_bands = [stats(df[band]) for band in df.columns[2:]]
+
+    # Group dates to reuse Parquet dictionaries for repeated feature columns.
+    # Limit the number of Arrow tables too, for time series with very few features.
+    _PARQUET_ROW_GROUP_SIZE = 500_000
+    _PARQUET_MAX_DATES_PER_GROUP = 128
+
+    def to_geoparquet(self, destination: Optional[str] = None) -> str:
+        """Write time series in row groups without constructing Python lists of all observations."""
+        if self.data is not None or not isinstance(self._regions, DriverVectorCube):
+            return super().to_geoparquet(destination)
+
+        import pyarrow as pa
+        from pyarrow.parquet import ParquetWriter
+
+        try:
+            # GeoDataFrame.to_arrow does not include file-level GeoParquet metadata.
+            from geopandas.io.arrow import _geopandas_to_arrow
+        except ImportError:
+            return super().to_geoparquet(destination)
+
+        df = self._stats_dataframe()
+        self._set_raster_band_statistics(df)
+        regions = self._regions._geometries
+        features = (
+            pd.RangeIndex(len(regions))
+            if pd.api.types.is_integer_dtype(df.feature_index)
+            else pd.Index(df.feature_index.unique()).sort_values()
+        )
+        bands = self._parquet_band_names(len(df.columns) - 2)
+        groups = df.groupby("date", sort=False).indices
+        if not groups:
+            raise OpenEOApiException(
+                status_code=500, code="EmptyResult", message="aggregate_spatial returned no dates."
+            )
+
+        # Match the numeric types inferred from Python records. Missing features introduce NaNs
+        # even if the first date contains only integers. All groups must have the same schema.
+        dtype = np.result_type(*df.dtypes.iloc[2:])
+        if dtype.kind == "f" or any(len(indices) != len(features) for indices in groups.values()):
+            dtype = np.dtype("float64")
+        elif dtype.kind == "i":
+            dtype = np.dtype("int64")
+
+        def observations():
+            for date, indices in groups.items():
+                values = df.iloc[indices].drop(columns="date").set_index("feature_index").reindex(features)
+                stats = pd.DataFrame(values.to_numpy(dtype=dtype), columns=bands)
+                stats.insert(0, "feature_index", np.arange(len(features)))
+                stats.insert(0, "date", pd.to_datetime(date).tz_convert("UTC").strftime("%Y-%m-%dT%XZ"))
+                yield stats
+
+        # The first date includes every region. Use GeoPandas' Parquet encoder once for
+        # the file metadata, WKB and feature properties, then reuse those Arrow arrays.
+        dates = observations()
+        first = next(dates)
+        frame = gpd.GeoDataFrame(first.join(regions, on="feature_index")).rename(columns=clean_parquet_column_name)
+        table = _geopandas_to_arrow(frame, index=False)
+        attributes = table.columns[len(first.columns) :]
+        filename = destination or get_temp_file(suffix=".parquet")
+        with ParquetWriter(filename, table.schema, compression="zstd") as writer:
+            pending = [table]
+            for stats in dates:
+                if (
+                    len(pending) * len(features) >= self._PARQUET_ROW_GROUP_SIZE
+                    or len(pending) >= self._PARQUET_MAX_DATES_PER_GROUP
+                ):
+                    writer.write_table(pa.concat_tables(pending))
+                    pending.clear()
+                columns = pa.Table.from_pandas(stats, preserve_index=False).columns
+                pending.append(pa.Table.from_arrays(columns + attributes, schema=table.schema))
+            writer.write_table(pa.concat_tables(pending))
+        return filename
 
     def _feature_id_mapping(self) -> Optional[dict]:
         feature_id_property = self._feature_id_column_name()

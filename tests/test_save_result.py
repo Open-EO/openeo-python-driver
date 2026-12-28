@@ -1,3 +1,4 @@
+import copy
 import datetime
 import json
 from pathlib import Path
@@ -293,6 +294,55 @@ def test_aggregate_polygon_result_CSV_stats_dataframe_hook(index_dtype):
     assert len(first_timestamp_values) == 3
     assert np.isnan(first_timestamp_values[1]).all()
     assert from_df.raster_bands == from_csv.raster_bands
+
+
+@pytest.mark.parametrize("group_size", [2, 4, 100])
+@pytest.mark.parametrize("source", ["csv", "dataframe"])
+def test_temporal_geoparquet_row_groups(tmp_path, monkeypatch, group_size, source):
+    import pyarrow.parquet as pq
+    from geopandas.testing import assert_geodataframe_equal
+
+    # The first date is complete, the second is missing a feature. Rows for each
+    # date can occur out of order and across multiple intermediate files.
+    df = pd.DataFrame(
+        {
+            "date": [
+                "2025-01-03T00:00:00Z",
+                "2025-01-02T00:00:00Z",
+                "2025-01-03T00:00:00Z",
+                "2025-01-01T00:00:00Z",
+                "2025-01-01T00:00:00Z",
+            ],
+            "feature_index": np.array([1, 0, 0, 0, 1], dtype="int32"),
+            "mean": [1, 2, 3, 4, 5],
+        }
+    )
+    gdf = gpd.GeoDataFrame({"crop/type": ["wheat", "oats"]}, geometry=list(regions.geoms), crs=4326)
+    vector = DriverVectorCube(gdf)
+    metadata = CollectionMetadata({"cube:dimensions": {"b": {"type": "bands", "values": ["red(1)"]}}})
+    if source == "csv":
+        df.iloc[:2].to_csv(tmp_path / "part1.csv", index=False)
+        df.iloc[2:].to_csv(tmp_path / "part2.csv", index=False)
+        result = AggregatePolygonResultCSV(tmp_path, regions=vector, metadata=metadata)
+    else:
+        df["date"] = pd.to_datetime(df.date)
+        result = _InMemoryAggregatePolygonResult(df, regions=vector, metadata=metadata)
+
+    reference = copy.copy(result)
+    reference.get_data()
+    reference.to_geoparquet(str(tmp_path / "reference.parquet"))
+    monkeypatch.setattr(result, "_PARQUET_ROW_GROUP_SIZE", group_size)
+    result.set_format("Parquet")
+    assets = result.write_assets(tmp_path / "out")
+    assert result.data is None
+    assert assets["timeseries.parquet"]["raster:bands"] == reference.raster_bands
+    path = tmp_path / "timeseries.parquet"
+    assert pq.ParquetFile(path).num_row_groups == {2: 3, 4: 2, 100: 1}[group_size]
+    actual = gpd.read_parquet(path)
+    assert_geodataframe_equal(actual, gpd.read_parquet(tmp_path / "reference.parquet"))
+    assert actual["crop_type"].tolist() == ["wheat", "oats"] * 3
+    assert actual["red_1_"].isna().sum() == 1
+    assert "crop/type" in gdf.columns
 
 
 def test_aggregate_polygon_result_CSV_without_csv_files(tmp_path):

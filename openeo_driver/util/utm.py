@@ -4,10 +4,19 @@ from typing import Any, Tuple, Union
 
 import pyproj
 import shapely.ops
+from openeo.utils.version import ComparableVersion
 from pyproj import CRS, Geod
 from shapely.geometry.base import BaseGeometry
 
+from openeo_driver.util.caching import lru_cache_if_simple_args
+
 _log = logging.getLogger(__name__)
+
+
+# Transformer instances are thread-safe starting with pyproj 3.1.
+@lru_cache_if_simple_args(maxsize=64 if ComparableVersion(pyproj.__version__) >= "3.1" else 0)
+def xy_transformer(from_crs, to_crs) -> pyproj.Transformer:
+    return pyproj.Transformer.from_crs(crs_from=from_crs, crs_to=to_crs, always_xy=True)
 
 
 def auto_utm_epsg(lon: float, lat: float) -> int:
@@ -70,7 +79,7 @@ def auto_utm_epsg_for_geometry(geometry: BaseGeometry, crs: str = "EPSG:4326") -
 
     # If needed, convert it to lon/lat (WGS84)
     if CRS.from_user_input(crs).to_epsg() != 4326:
-        transformer = pyproj.Transformer.from_crs(crs_from=crs, crs_to="EPSG:4326", always_xy=True)
+        transformer = xy_transformer(crs, "EPSG:4326")
         x, y = transformer.transform(x, y)
 
     # And derive the EPSG code
@@ -89,7 +98,7 @@ def geometry_to_crs(geometry: BaseGeometry, crs_from, crs_to):
         return geometry
 
     # Construct a function for projecting coordinates
-    transformer = pyproj.Transformer.from_crs(crs_from, crs_to, always_xy=True)
+    transformer = xy_transformer(crs_from, crs_to)
 
     def project(x, y, z=0):
         return transformer.transform(x, y)
@@ -107,10 +116,7 @@ def area_in_square_meters(geometry: BaseGeometry, crs: Union[str, pyproj.CRS]):
 
     :return: The area in square meters.
     """
-    if isinstance(crs, str):
-        crs = pyproj.crs.CRS.from_user_input(crs)
-
-    geometry_lat_lon = geometry_to_crs(geometry, crs, pyproj.crs.CRS.from_epsg(4326))
+    geometry_lat_lon = geometry_to_crs(geometry, crs, "EPSG:4326")
     geod = Geod(ellps="WGS84")
     area = abs(geod.geometry_area_perimeter(geometry_lat_lon)[0])
     return area

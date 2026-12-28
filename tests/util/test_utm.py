@@ -4,8 +4,10 @@ import pyproj
 import pytest
 import shapely.geometry
 import shapely.ops
+from openeo.utils.version import ComparableVersion
 
 from openeo_driver.util.utm import (
+    area_in_square_meters,
     auto_utm_epsg,
     auto_utm_epsg_for_geometry,
     geometry_to_crs,
@@ -86,7 +88,19 @@ def test_geometry_to_crs_multipolygon():
     )
     transformer = pyproj.Transformer.from_crs("EPSG:32631", "EPSG:4326", always_xy=True)
     expected = shapely.ops.transform(transformer.transform, geometry)
+    # CRS objects bypass the cache, so this also checks construction once per geometry.
+    source = pyproj.CRS.from_epsg(32631)
     with mock.patch.object(pyproj.Transformer, "from_crs", wraps=pyproj.Transformer.from_crs) as from_crs:
-        result = geometry_to_crs(geometry, "EPSG:32631", "EPSG:4326")
+        result = geometry_to_crs(geometry, source, "EPSG:4326")
     assert result.equals_exact(expected, tolerance=0)
-    from_crs.assert_called_once_with("EPSG:32631", "EPSG:4326", always_xy=True)
+    from_crs.assert_called_once_with(crs_from=source, crs_to="EPSG:4326", always_xy=True)
+
+
+@pytest.mark.skipif(ComparableVersion(pyproj.__version__) < "3.1", reason="Transformers are not thread-safe")
+def test_area_reuses_geometry_transformer():
+    geometry = shapely.geometry.box(500000, 5600000, 500100, 5600100)
+    projected = geometry_to_crs(geometry, "EPSG:32631", "EPSG:4326")
+    expected = area_in_square_meters(projected, "EPSG:4326")
+    with mock.patch.object(pyproj.Transformer, "from_crs", wraps=pyproj.Transformer.from_crs) as from_crs:
+        assert area_in_square_meters(geometry, "EPSG:32631") == pytest.approx(expected)
+    from_crs.assert_not_called()
