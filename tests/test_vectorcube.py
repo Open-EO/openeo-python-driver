@@ -802,6 +802,29 @@ class TestDriverVectorCube:
             }
         )
 
+    def test_from_parquet_http(self, requests_mock):
+        url = "https://example.test/vector.parquet"
+        path = get_path("parquet/mol.pq")
+        requests_mock.get(url, content=path.read_bytes())
+        actual = DriverVectorCube.from_parquet([url])
+        assert actual.to_geojson() == DriverVectorCube.from_parquet([path]).to_geojson()
+        assert requests_mock.last_request.stream
+
+    def test_flatten_temporal_cube(self, gdf):
+        gdf.index = [4, 2]
+        dates = ["2023-04-04T12:30:00+02:00", "2023-04-01T10:00:00Z"]
+        cube = xarray.DataArray(
+            numpy.arange(8).reshape((2, 2, 2)),
+            dims=("geometry", "t", "bands"),
+            coords={"geometry": gdf.index, "t": dates, "bands": ["red", "blue"]},
+        )
+        result = DriverVectorCube(gdf, cube)._as_geopandas_df(flatten_prefix="obs", only_numeric=True)
+        assert isinstance(result, gpd.GeoDataFrame)
+        assert result.index.tolist() == [4, 2]
+        assert result["obs~2023-04-04T10:30:00Z~blue"].tolist() == [1, 5]
+        assert result["obs~2023-04-01T10:00:00Z~red"].tolist() == [2, 6]
+        assert cube.coords["t"].values.tolist() == dates
+
     def test_from_parquet(self):
         path = get_path("parquet/mol.pq")
         vc = DriverVectorCube.from_parquet([path])

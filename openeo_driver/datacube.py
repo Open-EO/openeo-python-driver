@@ -1,9 +1,9 @@
 from __future__ import annotations
 import abc
 import inspect
-import io
 import logging
 import re
+import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
@@ -492,11 +492,17 @@ class DriverVectorCube:
 
         location = paths[0]
         if isinstance(location, str) and location.startswith("http"):
-            resp = requests.get(location, stream=True)
-            resp.raw.decode_content = True
-            location = io.BytesIO(resp.raw.read())
-        df = gpd.read_parquet(location)
-        log.info(f"Read geoparquet from {location} crs {df.crs} length {len(df)}")
+            # Parquet needs a seekable input for the footer and column chunks.
+            with tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024) as downloaded:
+                with requests.get(location, stream=True) as response:
+                    response.raise_for_status()
+                    for chunk in response.iter_content(chunk_size=1024 * 1024):
+                        downloaded.write(chunk)
+                downloaded.seek(0)
+                df = gpd.read_parquet(downloaded)
+        else:
+            df = gpd.read_parquet(location)
+        log.info("Read GeoParquet with CRS %s and %d features", df.crs, len(df))
         return cls.from_geodataframe(df, columns_for_cube=columns_for_cube)
 
     @classmethod
@@ -579,27 +585,37 @@ class DriverVectorCube:
             # TODO: better way to combine cube with geometries
             # Flatten multiple (non-geometry) dimensions from cube to new properties in geopandas dataframe
             if self._cube.dims[1:]:
-                if self.DIM_TIME in self._cube.dims:
+                cube = self._cube
+                if self.DIM_TIME in cube.dims:
                     # Attempt to normalize dates to 2017-10-25T11:37:00Z format.
                     # If it does not work we'll continue with strings.
-                    time_coords: list[Any] = list(self._cube.coords[self.DIM_TIME].values)
+                    time_coords = cube.coords[self.DIM_TIME].values
                     try:
                         # TODO: Support datetime, pandas.Timestamp, numpy.datetime64, etc?
-                        self._cube.coords[self.DIM_TIME] = [
+                        normalized = [
                             pandas.to_datetime(coord).tz_convert("UTC").strftime("%Y-%m-%dT%H:%M:%SZ")
                             for coord in time_coords
                         ]
+                        cube = cube.assign_coords({self.DIM_TIME: normalized})
                     except ValueError:
                         pass
-                stacked = self._cube.stack(prop=self._cube.dims[1:])
+                stacked = cube.stack(prop=cube.dims[1:])
                 log.info(f"Flattened cube component of vector cube to {stacked.shape[1]} properties")
                 name_prefix = [flatten_prefix] if flatten_prefix else []
-                for p in stacked.indexes["prop"]:
-                    if only_numeric and type(stacked.sel(prop=p)[0].item()) not in [int, float]:
+                # The stacked index and values have the same order. Looking up each
+                # label separately is expensive for time series with many columns.
+                values = stacked.values
+                extra = {}
+                for i, labels in enumerate(stacked.indexes["prop"]):
+                    if only_numeric and type(values.item(0, i)) not in (int, float):
                         continue
-                    name = flatten_name_joiner.join(str(x) for x in name_prefix + list(p))
-                    # TODO: avoid column collisions?
-                    df[name] = stacked.sel(prop=p)
+                    name = flatten_name_joiner.join(map(str, [*name_prefix, *labels]))
+                    if name in df:
+                        df[name] = values[:, i]
+                    else:
+                        extra[name] = values[:, i]
+                if extra:
+                    df = pandas.concat([df, pandas.DataFrame(extra, index=df.index)], axis=1)
             else:
                 # TODO: better fallback column/property name in this case?
                 df[flatten_prefix or "_vc"] = self._cube

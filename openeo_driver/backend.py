@@ -15,6 +15,7 @@ import dataclasses
 import inspect
 import sys
 from datetime import datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 from typing import List, Union, NamedTuple, Dict, Optional, Callable, Iterable, Container, Any, Tuple, Iterator
 
@@ -942,13 +943,22 @@ class LegacyUdfRuntimes(UdfRuntimes):
         default_version = major
         return major, aliases, default_version
 
+    @staticmethod
+    @lru_cache(maxsize=32)
+    def _library_versions(packages: Tuple[str, ...]) -> Tuple[Tuple[str, str], ...]:
+        # Installed packages are stable during a worker's lifetime. Cache only
+        # immutable values so each runtime and request gets its own dictionaries.
+        return tuple(
+            (name, version.split(" ", 1)[-1])
+            for name, version in get_package_versions(list(packages), na_value=None).items()
+            if version
+        )
+
     def _get_python_udf_runtime_metadata(self):
         major, aliases, default_version = self._get_python_versions()
         # TODO: get actual library version (instead of version of current environment).
         libraries = {
-            p: {"version": v.split(" ", 1)[-1]}
-            for p, v in get_package_versions(self.python_libraries, na_value=None).items()
-            if v
+            name: {"version": version} for name, version in self._library_versions(tuple(self.python_libraries))
         }
 
         return {
@@ -964,7 +974,6 @@ class LegacyUdfRuntimes(UdfRuntimes):
 
     def get_udf_runtimes(self) -> dict:
         # TODO: this is highly geopyspark-driver specific: return a simpler listing by default
-        # TODO add caching of this result
         return {
             # TODO: toggle these runtimes through dependency injection or config?
             "Python": self._get_python_udf_runtime_metadata(),

@@ -317,6 +317,22 @@ class TestJobListing:
 
 
 class TestLegacyUdfRuntimes:
+    def test_library_metadata_is_independent(self, monkeypatch):
+        calls = []
+
+        def versions(packages, na_value):
+            calls.append(packages)
+            return dict.fromkeys(packages, "1.2.3")
+
+        monkeypatch.setattr("openeo_driver.backend.get_package_versions", versions)
+        runtimes = LegacyUdfRuntimes()
+        runtimes.python_libraries = ["test-library"]
+        result = runtimes.get_udf_runtimes()
+        result["Python"]["versions"]["3"]["libraries"]["test-library"]["version"] = "changed"
+        for runtime in [result["Python-Jep"], runtimes.get_udf_runtimes()["Python"]]:
+            assert runtime["versions"]["3"]["libraries"]["test-library"]["version"] == "1.2.3"
+        assert calls == [["test-library"]]
+
     def test_get_udf_runtimes(self):
         runtimes = LegacyUdfRuntimes()
         assert runtimes.get_udf_runtimes() == dirty_equals.IsPartialDict(

@@ -1,4 +1,5 @@
 import copy
+import csv
 import glob
 import os
 import re
@@ -161,7 +162,8 @@ def clean_parquet_column_name(name: str):
 
 def get_temp_file(suffix="", prefix="openeo-pydrvr-"):
     # TODO: make sure temp files are cleaned up when read
-    _, filename = tempfile.mkstemp(suffix=suffix, prefix=prefix)
+    fd, filename = tempfile.mkstemp(suffix=suffix, prefix=prefix)
+    os.close(fd)
     return filename
 
 class RasterCubeResult(SaveResult):
@@ -789,18 +791,14 @@ class AggregatePolygonResultCSV(AggregatePolygonResult):
             else:
                 features.sort()
 
-            def _flatten_df(df):
-                df.index = df.feature_index
-                df = df.reindex(features)
-                return df.drop(columns = "feature_index").values.tolist()
-
+            # Group once instead of scanning the complete time series for each date.
+            # Keep the first-seen date order and align missing features with NaN.
             self.data = {
                 pd.to_datetime(date)
                 .tz_convert("UTC")
-                .strftime("%Y-%m-%dT%XZ"): _flatten_df(
-                    df[df.date == date].drop(columns="date")
-                )
-                for date in df.date.unique()
+                .strftime("%Y-%m-%dT%XZ"): self._rows_for_date(df, indices, features)
+                .values.tolist()
+                for date, indices in df.groupby("date", sort=False, observed=True, dropna=False).indices.items()
             }
 
             self._set_raster_band_statistics(df)
@@ -808,6 +806,11 @@ class AggregatePolygonResultCSV(AggregatePolygonResult):
         if self.is_format('covjson', 'coveragejson'):
             return self.to_covjson()
         return self.data
+
+    @staticmethod
+    def _rows_for_date(df: pd.DataFrame, indices, features) -> pd.DataFrame:
+        # Select rows before copying columns so only one date's data is materialized.
+        return df.iloc[indices].drop(columns="date").set_index("feature_index").reindex(features)
 
     def _set_raster_band_statistics(self, df: pd.DataFrame) -> None:
         def stats(series: pd.Series) -> dict:
@@ -867,7 +870,7 @@ class AggregatePolygonResultCSV(AggregatePolygonResult):
 
         def observations():
             for date, indices in groups.items():
-                values = df.iloc[indices].drop(columns="date").set_index("feature_index").reindex(features)
+                values = self._rows_for_date(df, indices, features)
                 stats = pd.DataFrame(values.to_numpy(dtype=dtype), columns=bands)
                 stats.insert(0, "feature_index", np.arange(len(features)))
                 stats.insert(0, "date", pd.to_datetime(date).tz_convert("UTC").strftime("%Y-%m-%dT%XZ"))
@@ -912,56 +915,63 @@ class AggregatePolygonResultCSV(AggregatePolygonResult):
                 f" but could not find it in the vector cube: {self._regions}."
             )
             return None
-        return dict(enumerate(values))
+        return {
+            str(i): None if pd.api.types.is_scalar(value) and pd.isna(value) else value
+            for i, value in enumerate(values)
+        }
 
     def _feature_id_column_name(self) -> Optional[str]:
         # default would be "id" if the feature needs to be enabled by default
         return self.options.get("feature_id_property")
 
     def to_csv(self, destination: Union[str, Path, None] = None) -> Union[str, Path, None]:
-        csv_paths = glob.glob(self._csv_dir + "/*.csv")
-
-        if(len(csv_paths) == 0):
+        csv_paths = glob.glob(os.path.join(self._csv_dir, "*.csv"))
+        if not csv_paths:
             _log.warning(f"save_result: no csv files found at expected location: {self._csv_dir}")
             return
 
         id_mapping = self._feature_id_mapping()
-
         if len(csv_paths) == 1 and id_mapping is None:
-            if(destination == None):
+            if destination is None:
                 return csv_paths[0]
-            else:
-                shutil.copy(csv_paths[0], destination)
-                return destination
-        else:
-            if destination == None:
-                f,destination = tempfile.mkstemp(suffix=".csv")
-            else:
-                f = open(destination,'w')
-
-            #copy header from first csv
-            first_file = True
-            # Iterate for all the CSVs you want to merge together
-            for filename in csv_paths:
-                with open(filename) as open_csv:
-                    first_row = True
-                    for line in open_csv:
-                        # Include header only for first file
-                        if first_row and not first_file:
-                            first_row = False
-                        else:
-                            f.write(line)
-                first_file = False
-
-            f.close()
-
-            if id_mapping is not None:
-                df = pd.read_csv(destination)
-                column_name = self._feature_id_column_name()
-                df[column_name] = df["feature_index"].map(id_mapping)
-                df.to_csv(destination, index=False)
-
+            shutil.copy(csv_paths[0], destination)
             return destination
+
+        if destination is None:
+            destination = get_temp_file(suffix=".csv")
+        with open(destination, "w", encoding="utf-8", newline="") as output:
+            writer = csv.writer(output, lineterminator="\n")
+            for filename in csv_paths:
+                with open(filename, encoding="utf-8", newline="") as source:
+                    if id_mapping is None:
+                        if output.tell():
+                            next(source, None)  # Skip repeated header.
+                        shutil.copyfileobj(source, output)
+                        continue
+
+                    # Attach feature IDs while merging, without re-reading the output
+                    # or parsing and reformatting the numeric observation columns.
+                    reader = csv.reader(source)
+                    header = next(reader, None)
+                    if not header:
+                        continue
+                    index = header.index("feature_index")
+                    name = self._feature_id_column_name()
+                    if name not in header:
+                        header.append(name)
+                    target = header.index(name)
+                    if not output.tell():
+                        writer.writerow(header)
+                    for row in reader:
+                        if not row:
+                            continue
+                        value = id_mapping.get(row[index])
+                        if target == len(row):
+                            row.append(value)
+                        else:
+                            row[target] = value
+                        writer.writerow(row)
+        return destination
 
 
 class AggregatePolygonSpatialResult(SaveResult):

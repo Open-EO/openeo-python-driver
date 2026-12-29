@@ -10,6 +10,7 @@ from unittest import mock
 import flask
 import pytest
 import pythonjsonlogger.jsonlogger
+from werkzeug.routing import Map
 from openeo.testing.util import Sleeper
 
 import openeo_driver.config.load
@@ -85,6 +86,26 @@ class _TestRule(OpenEoApiApp.url_rule_class):
     # Cache only unbound functions. Rule.compile binds them to each fresh rule,
     # whose converters and map remain local to the test.
     _builders = {}
+
+    # Reuse the parsed path, but never a converter bound to another app's map.
+    # Let Werkzeug handle custom converters, arguments and domain rules.
+    _paths = {}
+
+    def _parse_rule(self, rule):
+        if "(" in rule or self.host or self.subdomain or self.map.converters != Map.default_converters:
+            return super()._parse_rule(rule)
+        if rule not in self._paths:
+            start = len(self._trace)
+            parts = tuple(super()._parse_rule(rule))
+            converters = [(name, type(converter)) for name, converter in self._converters.items()]
+            self._paths[rule] = parts, self._trace[start:], converters
+        else:
+            parts, trace, converters = self._paths[rule]
+            self._trace.extend(trace)
+            for name, converter in converters:
+                self.arguments.add(name)
+                self._converters[name] = converter(self.map)
+        return parts
 
     def _compile_builder(self, append_unknown=True):
         if self.defaults:

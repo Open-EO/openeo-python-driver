@@ -56,6 +56,7 @@ and start a new "In Progress" section above it.
 - Speed up API startup by reusing registered routes for endpoint metadata, reuse a single coordinate transformer per geometry, and defer source constraint formatting until it is logged.
 - Reduce peak driver memory when exporting large `aggregate_spatial` time series to GeoParquet.
 - Reuse coordinate transformers for UTM and area calculations and shorten test server shutdown times.
+- Speed up vector cube exports and `aggregate_spatial` time series processing, stream CSV merges and limit memory use for remote GeoParquet downloads ([Open-EO/openeo-geopyspark-driver#2146](https://github.com/Open-EO/openeo-geopyspark-driver/issues/2146)).
 
 
 ## 0.141.0

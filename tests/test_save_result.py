@@ -345,6 +345,22 @@ def test_temporal_geoparquet_row_groups(tmp_path, monkeypatch, group_size, sourc
     assert "crop/type" in gdf.columns
 
 
+def test_aggregate_polygon_result_unsorted_dates_and_labels():
+    df = pd.DataFrame(
+        {
+            "date": ["2024-06-02T03:00:00+02:00", "2024-06-01T00:00:00Z", "2024-06-02T03:00:00+02:00"],
+            "feature_index": ["z", "z", "a"],
+            "red": [3, 5, 7],
+        },
+        index=[1, 1, 0],
+    )
+    original = df.copy()
+    data = _InMemoryAggregatePolygonResult(df, regions=None).get_data()
+    assert list(data) == ["2024-06-02T01:00:00Z", "2024-06-01T00:00:00Z"]
+    np.testing.assert_equal(list(data.values()), [[[7], [3]], [[np.nan], [5]]])
+    pd.testing.assert_frame_equal(df, original)
+
+
 def test_aggregate_polygon_result_CSV_without_csv_files(tmp_path):
     result = AggregatePolygonResultCSV(csv_dir=tmp_path, regions=regions)
     with pytest.raises(OpenEOApiException, match="did not generate any output"):

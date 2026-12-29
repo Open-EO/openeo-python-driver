@@ -147,3 +147,34 @@ def test_aggregate_polygon_result_csv_feature_id_property(tmp_path):
     assert "id" in actual_df.columns
     assert set(actual_df["id"].dropna()) == {"f_north", "f_south"}
     # feature_index 1 (f_middle) is not present in the source CSVs
+
+
+@pytest.mark.parametrize("with_ids", [False, True])
+def test_merge_csv_parts_without_destination(tmp_path, with_ids):
+    parts = tmp_path / "parts"
+    parts.mkdir()
+    for i in range(2):
+        (parts / f"part{i}.csv").write_text(f"date,feature_index,value\n2024-01-01,{i},0.1234567890123456789\n")
+    regions = DriverVectorCube.from_geojson(
+        {
+            "type": "FeatureCollection",
+            "features": [
+                {"type": "Feature", "properties": {"id": name}, "geometry": {"type": "Point", "coordinates": [i, 0]}}
+                for i, name in enumerate(["field, one", 'field "two"'])
+            ],
+        }
+    )
+    result = AggregatePolygonResultCSV(csv_dir=parts, regions=regions)
+    if with_ids:
+        result.set_format("csv", options={"feature_id_property": "id"})
+    path = Path(result.to_csv())
+    try:
+        df = pd.read_csv(path, dtype=str).sort_values("feature_index")
+        assert df["feature_index"].tolist() == ["0", "1"]
+        assert df["value"].tolist() == ["0.1234567890123456789"] * 2
+        if with_ids:
+            assert df["id"].tolist() == ["field, one", 'field "two"']
+        else:
+            assert "id" not in df
+    finally:
+        path.unlink()
