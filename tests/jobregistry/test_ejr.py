@@ -1,3 +1,5 @@
+from datetime import datetime
+
 import pytest
 
 from openeo_driver.config import OpenEoBackendConfig
@@ -101,11 +103,17 @@ def test_ejr_job_info_to_metadata():
     job_info = {
         "job_id": "j-123",
         "status": "running",
+        "queued": "2025-01-01T09:01:00Z",
+        "started": "2025-01-01T09:12:00Z",
+        "unpublished": "2025-02-01T00:00:00Z",
         "results_metadata_uri": "s3://bucket/path/to/job_metadata.json",
     }
 
     metadata = ejr_job_info_to_metadata(job_info)
     assert metadata.status == JOB_STATUS.RUNNING
+    assert metadata.queued == datetime(2025, 1, 1, 9, 1)
+    assert metadata.started == datetime(2025, 1, 1, 9, 12)
+    assert metadata.unpublished == datetime(2025, 2, 1)
 
 
 class TestApiVersionSelection:
