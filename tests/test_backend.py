@@ -198,6 +198,23 @@ def test_batch_job_metadata_from_api_dict_auto_conversions():
     assert job == BatchJobMetadata.from_api_dict(job.to_api_dict())
 
 
+def test_batch_job_metadata_timestamps():
+    data = {
+        "id": "j-123",
+        "status": "finished",
+        "progress": 100,
+        "created": "2025-01-01T09:00:00Z",
+        "queued": "2025-01-01T09:01:00Z",
+        "started": "2025-01-01T09:12:00Z",
+        "unpublished": "2025-02-01T00:00:00Z",
+    }
+    job = BatchJobMetadata.from_api_dict(data)
+    assert job.queued == datetime.datetime(2025, 1, 1, 9, 1)
+    assert job.started == datetime.datetime(2025, 1, 1, 9, 12)
+    assert job.unpublished == datetime.datetime(2025, 2, 1)
+    assert job.to_api_dict() == data
+
+
 def test_batch_job_metadata_from_api_dict_usage():
     job = BatchJobMetadata.from_api_dict({
         "id": "ba7c470b", "created": "2021-06-18T12:34:56Z", "status": "running",

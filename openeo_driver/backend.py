@@ -402,6 +402,10 @@ class BatchJobMetadata(NamedTuple):
     # TODO #190 the STAC projection extension fields "proj:..." are not batch job metadata, but batch job *result* metadata:
     proj_shape: Optional[List[int]] = None
     proj_bbox: Optional[List[int]] = None
+    # Appended to preserve the positional arguments of existing backends.
+    queued: Optional[datetime] = None
+    # End of result retention, distinct from the expiry of signed URLs.
+    unpublished: Optional[datetime] = None
 
     @property
     def duration(self) -> Union[timedelta, None]:
@@ -433,6 +437,16 @@ class BatchJobMetadata(NamedTuple):
 
         return cls(**kwargs)
 
+    def get_lifecycle_timestamps(self, api_version: Optional[ComparableVersion]) -> Dict[str, str]:
+        """Additional timestamps shared by job metadata and STAC results since openEO API 1.3."""
+        if api_version is not None and api_version.below("1.3.0"):
+            return {}
+        return {
+            name: rfc3339.datetime(value)
+            for name, value in (("queued", self.queued), ("started", self.started), ("unpublished", self.unpublished))
+            if value is not None
+        }
+
     def to_api_dict(self, full=True, api_version: ComparableVersion = None) -> dict:
         """
         API-version-aware conversion of batch job metadata to jsonable openEO API compatible dict.
@@ -447,6 +461,7 @@ class BatchJobMetadata(NamedTuple):
         # Additional cleaning and massaging.
         result["created"] = rfc3339.datetime(self.created) if self.created else None
         result["updated"] = rfc3339.datetime(self.updated) if self.updated else None
+        result.update(self.get_lifecycle_timestamps(api_version))
 
         progress = self.progress
         if (

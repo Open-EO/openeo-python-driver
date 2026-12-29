@@ -66,29 +66,26 @@ def list_job_results(
     if job_info.status != JOB_STATUS.FINISHED:
         if not partial:
             raise JobNotFinishedException()
-        else:
-            return _list_job_results_partial(user_id=user_id, job_id=job_id, job_info=job_info, partial=partial)
-
-    with TimingLogger(f"backend_implementation.batch_jobs.get_result_metadata({job_id=}, {user_id=})", logger=_log):
-        result_metadata = batch_jobs.get_result_metadata(job_id=job_id, user_id=user_id)
-
-    if api_version.at_least("1.1.0"):
-        if result_metadata.items:
-            # "STAC 1.1" style result listing (STAC Collection with focus on item-level assets)
-            return _list_job_results_stac11(
-                user_id=user_id, job_id=job_id, job_info=job_info, result_metadata=result_metadata, partial=partial
-            )
-        else:
-            # "openEO 1.1.0" style result listing (STAC Collection with focus on collection-level assets)
-            return _list_job_results_openeo110(
-                user_id=user_id, job_id=job_id, job_info=job_info, result_metadata=result_metadata, partial=partial
-            )
+        result = _list_job_results_partial(user_id=user_id, job_id=job_id, job_info=job_info, partial=partial)
     else:
-        # "openEO 1.0.0" style result listing (STAC Item)
-        _log.warning(f"Using old STAC Item style job result listing for {job_id=} ({api_version=})")
-        return _list_job_results_openeo100(
+        with TimingLogger(f"backend_implementation.batch_jobs.get_result_metadata({job_id=}, {user_id=})", logger=_log):
+            result_metadata = batch_jobs.get_result_metadata(job_id=job_id, user_id=user_id)
+
+        if api_version.below("1.1.0"):
+            # "openEO 1.0.0" style result listing (STAC Item)
+            _log.warning(f"Using old STAC Item style job result listing for {job_id=} ({api_version=})")
+            return _list_job_results_openeo100(
+                user_id=user_id, job_id=job_id, job_info=job_info, result_metadata=result_metadata, partial=partial
+            )
+
+        # STAC Collection with item-level assets (STAC 1.1) or collection-level assets (openEO 1.1).
+        list_collection = _list_job_results_stac11 if result_metadata.items else _list_job_results_openeo110
+        result = list_collection(
             user_id=user_id, job_id=job_id, job_info=job_info, result_metadata=result_metadata, partial=partial
         )
+
+    result.update(job_info.get_lifecycle_timestamps(api_version))
+    return result
 
 
 def _list_job_results_partial(*, user_id: str, job_id: str, job_info: BatchJobMetadata, partial: bool) -> dict:

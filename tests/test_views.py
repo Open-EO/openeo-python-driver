@@ -1664,6 +1664,41 @@ class TestBatchJobs:
             "process": {"process_graph": {"foo": {"process_id": "foo", "arguments": {}}}},
         }
 
+    @pytest.mark.parametrize("api_version", ["1.2", "1.3"])
+    @pytest.mark.parametrize("items", [{}, {"item-1": {"assets": {}}}])
+    def test_job_timestamps(self, api, api_version, items):
+        job_id = "j-123"
+        timestamps = {
+            "queued": "2025-01-01T09:01:00Z",
+            "started": "2025-01-01T09:12:00Z",
+            "unpublished": "2025-02-01T00:00:00Z",
+        }
+        with self._fresh_job_registry() as jobs:
+            jobs[TEST_USER, job_id] = BatchJobMetadata.from_api_dict(
+                {"id": job_id, "status": "finished", "created": "2025-01-01T09:00:00Z", **timestamps}
+            )
+            dummy_backend.DummyBatchJobs.set_result_metadata(
+                job_id=job_id, user_id=TEST_USER, metadata=BatchJobResultMetadata(items=items)
+            )
+            info = api.get(f"/jobs/{job_id}", headers=self.AUTH_HEADER).assert_status_code(200).json
+            listing = api.get("/jobs", headers=self.AUTH_HEADER).assert_status_code(200).json
+            results = api.get(f"/jobs/{job_id}/results", headers=self.AUTH_HEADER).assert_status_code(200).json
+
+        assert results["type"] == "Collection"
+        listed = next(j for j in listing["jobs"] if j["id"] == job_id)
+        for doc in [info, listed, results]:
+            assert {k: doc[k] for k in timestamps if k in doc} == (timestamps if api_version == "1.3" else {})
+
+    def test_partial_job_timestamps(self, client):
+        api = ApiTester(api_version="1.3", client=client, data_root=TEST_DATA_ROOT)
+        job_id = "07024ee9-7847-4b8a-b260-6c879a2b3cdc"
+        with self._fresh_job_registry():
+            resp = api.get(f"/jobs/{job_id}/results?partial=true", headers=self.AUTH_HEADER)
+        result = resp.assert_status_code(200).json
+        assert result["started"] == "2017-01-01T12:00:00Z"
+        assert "queued" not in result
+        assert "unpublished" not in result
+
     def test_get_job_info_with_job_options(self, api100):
         with self._fresh_job_registry() as registry:
             registry[TEST_USER, "job-123"] = BatchJobMetadata(

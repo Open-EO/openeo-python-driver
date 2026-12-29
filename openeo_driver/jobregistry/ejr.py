@@ -49,8 +49,10 @@ def ejr_job_info_to_metadata(job_info: JobDict, full: bool = True) -> BatchJobMe
         title=job_info.get("title"),
         description=job_info.get("description"),
         updated=map_safe("updated", rfc3339.parse_datetime),
+        queued=map_safe("queued", rfc3339.parse_datetime),
         started=map_safe("started", rfc3339.parse_datetime),
         finished=map_safe("finished", rfc3339.parse_datetime),
+        unpublished=map_safe("unpublished", rfc3339.parse_datetime),
         memory_time_megabyte=map_safe(
             "memory_time_megabyte_seconds", lambda seconds: datetime.timedelta(seconds=seconds)
         ),
