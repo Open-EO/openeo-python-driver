@@ -1,16 +1,17 @@
 """Core data cube operation process implementations."""
 import logging
+from datetime import datetime
 from typing import List, Optional, Tuple, Union
 
 import geopandas as gpd
 import numpy as np
+import pandas as pd
 import pyproj
 import shapely.geometry
 import shapely.ops
 from shapely.geometry import GeometryCollection, MultiPolygon
 
 import openeo.udf
-from openeo.util import rfc3339
 
 from openeo_driver.datacube import DriverDataCube, DriverVectorCube, SupportsRunUdf
 from openeo_driver.dry_run import DryRunDataCube, DryRunDataTracer
@@ -36,7 +37,9 @@ from openeo_driver.utils import EvalEnv
 _log = logging.getLogger(__name__)
 
 
-def _extract_temporal_extent(args: ProcessArgs, field="extent", process_id="filter_temporal") -> Tuple[str, str]:
+def _extract_temporal_extent(
+    args: ProcessArgs, field="extent", process_id="filter_temporal"
+) -> Tuple[Optional[str], Optional[str]]:
     extent = args.get_required(name=field)
     if len(extent) != 2:
         raise ProcessParameterInvalidException(
@@ -47,8 +50,26 @@ def _extract_temporal_extent(args: ProcessArgs, field="extent", process_id="filt
         raise ProcessParameterInvalidException(
             process=process_id, parameter=field, reason="both start and end are null"
         )
-    if (start is not None and end is not None
-            and rfc3339.parse_date_or_datetime(end) < rfc3339.parse_date_or_datetime(start)):
+
+    # A date denotes midnight in UTC. Compare instants without rewriting the backend arguments.
+    def instant(value: str) -> pd.Timestamp:
+        try:
+            if len(value) in (4, 10):  # The 1.x process also accepts a year.
+                day = datetime.strptime(value, "%Y" if len(value) == 4 else "%Y-%m-%d")
+                return pd.Timestamp(day, tz="UTC")
+            # Use the same precision as the time coordinates, including fractional seconds.
+            stamp = pd.Timestamp(value)
+            if stamp.tzinfo is None or value[10:11].upper() != "T":
+                raise ValueError
+            return stamp
+        except (TypeError, ValueError, OverflowError) as e:
+            raise ProcessParameterInvalidException(
+                process=process_id, parameter=field, reason=f"Expected an ISO date or timestamp, got {value!r}."
+            ) from e
+
+    lower = instant(start) if start is not None else None
+    upper = instant(end) if end is not None else None
+    if lower is not None and upper is not None and upper < lower:
         raise ProcessParameterInvalidException(
             process=process_id, parameter=field, reason="end '{e}' is before start '{s}'".format(e=end, s=start)
         )
@@ -322,9 +343,12 @@ def dimension_labels(args: ProcessArgs, env: EvalEnv) -> List[str]:
 
 
 @process
-def filter_temporal(args: ProcessArgs, env: EvalEnv) -> DriverDataCube:
-    cube: DriverDataCube = args.get_required("data", expected_type=DriverDataCube)
+def filter_temporal(args: ProcessArgs, env: EvalEnv) -> Union[DriverDataCube, DriverVectorCube]:
+    cube = args.get_required("data", expected_type=(DriverDataCube, DriverVectorCube))
     start, end = _extract_temporal_extent(args, field="extent", process_id="filter_temporal")
+    if isinstance(cube, DriverVectorCube):
+        dimension = args.get_optional("dimension", default=None, expected_type=str)
+        return cube.filter_temporal(start=start, end=end, dimension=dimension)
     return cube.filter_temporal(start=start, end=end)
 
 

@@ -335,6 +335,45 @@ class DriverVectorCube:
     def filter_bands(self, bands) -> "DriverVectorCube":
         return self.with_cube(self._cube.sel({self.DIM_PROPERTIES: bands}))
 
+    def filter_temporal(
+        self, start: Optional[str], end: Optional[str], dimension: Optional[str] = None
+    ) -> DriverVectorCube:
+        """Keep observations in the left-closed UTC interval [start, end)."""
+        dim = self.DIM_TIME if dimension is None else dimension
+        if dimension is not None and dim not in self.get_dimension_names():
+            raise OpenEOApiException(
+                status_code=400,
+                code="DimensionNotAvailable",
+                message=f"filter_temporal: dimension {dim!r} not available.",
+            )
+        if dim != self.DIM_TIME or self._cube is None or dim not in self._cube.indexes:
+            raise OpenEOApiException(
+                status_code=400,
+                code="DimensionMismatch",
+                message="filter_temporal: expected a labelled time dimension.",
+            )
+
+        # Compare instants in UTC, but keep the original coordinate labels and order.
+        # A label slice would include the upper bound and assume a sorted index.
+        labels = self._cube.indexes[dim]
+        try:
+            if pandas.api.types.is_numeric_dtype(labels.dtype):
+                raise ValueError
+            if not isinstance(labels, pandas.DatetimeIndex):
+                # Date-only, fractional and offset timestamps may use different ISO formats.
+                labels = [pandas.Timestamp(label) for label in labels]
+            times = pandas.to_datetime(labels, utc=True)
+        except (TypeError, ValueError, OverflowError) as e:
+            raise ProcessParameterInvalidException(
+                process="filter_temporal", parameter="data", reason="Expected dates or timestamps as time labels."
+            ) from e
+        keep = times.notna()
+        if start is not None:
+            keep &= times >= pandas.Timestamp(start, tz="UTC")
+        if end is not None:
+            keep &= times < pandas.Timestamp(end, tz="UTC")
+        return self.with_cube(self._cube.isel({dim: keep}))
+
     def with_cube(self, cube: xarray.DataArray) -> "DriverVectorCube":
         """Create new vector cube with same geometries but new cube"""
         log.info(f"Creating vector cube with new cube {cube.name!r}")
