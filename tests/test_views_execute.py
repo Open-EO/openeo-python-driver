@@ -153,6 +153,47 @@ def test_execute_filter_temporal(api):
     assert params["temporal_extent"] == ("2018-01-01", "2018-12-31")
 
 
+def _filter_after_aggregate_spatial(api, extent):
+    pg = api.load_json("aggregate_spatial.json")
+    pg["filter"] = {
+        "process_id": "filter_temporal",
+        "arguments": {"data": {"from_node": "aggregate_spatial"}, "extent": extent},
+    }
+    pg["save_result"]["arguments"]["data"] = {"from_node": "filter"}
+    return pg
+
+
+@pytest.mark.parametrize(
+    ["extent", "expected"],
+    [
+        (["2015-07-06", "2015-08-22"], {"2015-07-06T00:00:00Z": [[2.345]]}),
+        ([None, "2015-08-22T00:00:00Z"], {"2015-07-06T00:00:00Z": [[2.345]]}),
+        (["2015-08-22T00:00:00Z", None], {"2015-08-22T00:00:00Z": [[None]]}),
+        (["2015-07-07", "2015-08-01"], {}),
+        (["2015-07-06", "2015-08-22T01:00:00+01:00"], {"2015-07-06T00:00:00Z": [[2.345]]}),
+    ],
+)
+def test_filter_temporal_after_aggregate_spatial(api, extent, expected):
+    pg = _filter_after_aggregate_spatial(api, extent)
+    assert api.check_result(pg).json == expected
+
+
+@pytest.mark.parametrize(
+    "extent",
+    [
+        ["2015-02-29", None],
+        [None, "2015-W10-1T00:00:00Z"],
+        ["2015-07-06", "2015-07-06T00:30:00+01:00"],
+        ["2015-07-06T00:00:00.000000002Z", "2015-07-06T00:00:00.000000001Z"],
+    ],
+)
+def test_filter_temporal_invalid_extent(api, extent):
+    pg = _filter_after_aggregate_spatial(api, extent)
+    api.result(pg).assert_error(
+        400, "ProcessParameterInvalid", message="parameter 'extent' in process 'filter_temporal'"
+    )
+
+
 def test_execute_filter_temporal_extent_reversed(api):
     resp = api.result({
         'loadcollection1': {

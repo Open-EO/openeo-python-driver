@@ -35,6 +35,51 @@ class TestDriverVectorCube:
         vc = DriverVectorCube(gdf)
         assert vc.get_bounding_box() == (1, 1, 5, 4)
 
+    @pytest.mark.parametrize("as_datetimes", [False, True])
+    def test_filter_temporal(self, gdf, as_datetimes):
+        # Unsorted timestamps, including duplicates on the inclusive boundary.
+        times = ["2024-03-01", "2024-02-29", "2024-02-28", "2024-02-29"]
+        data = xarray.DataArray(
+            numpy.arange(16).reshape(2, 2, 4),
+            dims=["geometry", "bands", "t"],
+            coords={
+                "geometry": gdf.index,
+                "bands": ["red", "blue"],
+                "t": numpy.array(times, dtype="datetime64[ns]") if as_datetimes else times,
+            },
+        )
+        original = data.copy(deep=True)
+        vc = DriverVectorCube(gdf, data)
+        filtered = vc.filter_temporal(start="2024-02-29", end="2024-03-01", dimension="t")
+        xarray.testing.assert_identical(filtered.get_cube(), original.isel(t=[1, 3]))
+        assert filtered.get_geometries().equals(gdf.geometry)
+        xarray.testing.assert_identical(vc.get_cube(), original)
+
+    def test_filter_temporal_time_zones(self, gdf):
+        times = ["2024-03-01", "2024-03-01T00:30:00+01:00", "2024-02-29T23:59:59.500Z"]
+        data = xarray.DataArray(
+            numpy.arange(6).reshape(2, 3), dims=["geometry", "t"], coords={"geometry": gdf.index, "t": times}
+        )
+        result = DriverVectorCube(gdf, data).filter_temporal(start="2024-02-29T23:30:00Z", end="2024-03-01")
+        xarray.testing.assert_identical(result.get_cube(), data.isel(t=[1, 2]))
+
+    @pytest.mark.parametrize("labels", [[0, 1], ["2024-03-01", "not-a-date"]])
+    def test_filter_temporal_invalid_labels(self, gdf, labels):
+        data = xarray.DataArray(numpy.ones((2, 2)), dims=["geometry", "t"], coords={"geometry": gdf.index, "t": labels})
+        with pytest.raises(OpenEOApiException) as exc:
+            DriverVectorCube(gdf, data).filter_temporal(start="2024-02-29", end=None)
+        assert exc.value.status_code == 400
+
+    def test_filter_temporal_no_time_axis(self, vc):
+        with pytest.raises(OpenEOApiException) as exc:
+            vc.filter_temporal(start="2024-01-01", end=None)
+        assert exc.value.code == "DimensionMismatch"
+
+    def test_filter_temporal_missing_dimension(self, vc):
+        with pytest.raises(OpenEOApiException) as exc:
+            vc.filter_temporal(start="2024-01-01", end=None, dimension="t")
+        assert exc.value.code == "DimensionNotAvailable"
+
     def test_to_multipolygon(self, gdf):
         vc = DriverVectorCube(gdf)
         mp = vc.to_multipolygon()
